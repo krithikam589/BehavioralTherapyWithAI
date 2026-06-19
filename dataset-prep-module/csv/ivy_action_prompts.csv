@@ -1,0 +1,27 @@
+"Category","Action Name","Base Prompt",Status
+"Category 1: Facial Mapping","Neutral Headshot","A single close-up headshot of an 8-year-old girl looking straight ahead with a neutral expression.",Done
+"Category 1: Facial Mapping","Happy Open Mouth","A single close-up headshot of an 8-year-old girl smiling broadly with her mouth wide open, showing clear white teeth.",Done
+"Category 1: Facial Mapping","Severe Crying","A single close-up headshot of an 8-year-old girl crying, eyes shut tightly with thick vector tears falling down her cheeks.",Done
+"Category 1: Facial Mapping","Angry Glare","A single close-up headshot of an 8-year-old girl looking angry, eyebrows angled down fiercely, mouth closed tight.",Done
+"Category 1: Facial Mapping","Pain Grimace","A single close-up headshot of an 8-year-old girl wincing in severe pain, one eye squeezed shut, mouth grimacing.",Done
+"Category 2: Full Body","Neutral Stance","Full body shot, completely centered. A single 8-year-old girl standing perfectly straight, arms resting at her sides.",Done
+"Category 2: Full Body","Mid-Stride Walk","Full body shot, completely centered. A single 8-year-old girl walking forward, one foot raised, arms swinging naturally.",Done
+"Category 2: Full Body","Sitting Cross-Legged","Full body shot, completely centered. A single 8-year-old girl sitting on the floor with her legs crossed, hands in her lap.",Done
+"Category 2: Full Body","Jumping","Full body shot, completely centered. A single 8-year-old girl jumping straight up in the air, both arms raised high.",Done
+"Category 2: Full Body","Laying Down","Full body shot, completely centered. A single 8-year-old girl lying flat on her back on the floor, looking straight up.",Done
+"Category 2: Full Body","Jumping","Full body shot, completely centered. A single 8-year-old girl jumping straight up in the air with her arms raised, smiling happily.",Done
+"Category 2: Full Body","Frustrated Stomp","Full body shot, completely centered. A single 8-year-old girl stomping her foot on the ground, arms crossed tightly, eyes narrowed in frustration.",Done
+"Category 3: Interaction","Toothbrush Grip","Full body shot, completely centered. A single 8-year-old girl holding a large green toothbrush out in front of her with one hand.",Done
+"Category 3: Interaction","Jaw Clutching","Full body shot, completely centered. A single 8-year-old girl pressing both of her hands firmly against her right cheek, showing pain.",Done
+"Category 3: Interaction","Pointing","Full body shot, completely centered. A single 8-year-old girl pointing directly at her own open mouth with one index finger.",Done
+"Category 3: Interaction","Holding Food","Full body shot, completely centered. A single 8-year-old girl holding a red apple in both hands in front of her chest.",Done
+"Category 3: Interaction","Stomach Hold","Full body shot, completely centered. A single 8-year-old girl with both hands resting flat against her stomach.",Done
+"Category 3: Interaction","Stomach Hold","Full body shot, completely centered, wide margins, head to toe visible. A single 8-year-old girl bending forward, tightly clutching her stomach with both hands, eyes shut tight and mouth grimacing in severe pain.",Done
+"Category 3: Interaction","Flossing Technique","Full body shot, completely centered. A single 8-year-old girl holding a taut blue dental floss string between her hands, holding it up near her chin just below her open smiling mouth, showing clean teeth.",Done
+"Category 3: Interaction","Mouthwash Rinse","Full body shot, completely centered. A single 8-year-old girl with comically puffed-out circular cheeks as if rinsing, holding a small transparent cup filled with blue liquid out in front of her chest.",Done
+"Category 3: Interaction","Deep Breath","Full body shot, completely centered. A single 8-year-old girl standing still with her hands flat on her belly, eyes closed, taking a deep breath.",Done
+"Category 4: Rotations","Left Profile","Full body shot, completely centered. A single 8-year-old girl turned completely to the side in a left profile view, standing still.",Done
+"Category 4: Rotations","Right Profile Open Mouth","Full body shot, completely centered. A single 8-year-old girl turned to the side in a right profile view, mouth wide open.",Done
+"Category 4: Rotations","Back View","Full body shot, completely centered. A single 8-year-old girl viewed entirely from behind, showing the back of her head.",Done
+"Category 4: Rotations","Over The Shoulder","Full body shot, completely centered. A single 8-year-old girl facing away from the camera but turning her head back over her shoulder to look at the viewer.",Done
+"Category 4: Rotations","Looking Up","Full body shot, completely centered. A single 8-year-old girl tilting her head completely back, looking straight up at the ceiling, exposing her chin.",Done
