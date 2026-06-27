@@ -16,3 +16,7 @@ dependencies:
   - langgraph
   - typing-extensions
   - pydantic
+  - matplotlib
+  - sentence-transformers
+  - torch
+  - transformers
