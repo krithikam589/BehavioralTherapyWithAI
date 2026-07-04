@@ -12,6 +12,7 @@ dependencies:
       - python-dotenv
       - requests
       - pillow
+      - google-genai
   - pandas
   - langgraph
   - typing-extensions
@@ -20,3 +21,7 @@ dependencies:
   - sentence-transformers
   - torch
   - transformers
+  - botocore
+  - boto3
+  - protobuf
+  - replicate

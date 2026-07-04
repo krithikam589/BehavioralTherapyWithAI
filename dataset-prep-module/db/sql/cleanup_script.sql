@@ -33,3 +33,12 @@ ALTER TABLE action_prompts_new RENAME TO action_prompts;
 COMMIT;
 -- Re-enable foreign key constraints
 PRAGMA foreign_keys = ON;
+-- trigger word column
+RAGMA foreign_keys = OFF;
+
+-- Clean up any orphaned temp tables from previous failed runs to prevent "table already exists" errors
+DROP TABLE IF EXISTS character_configs_new;
+
+
+
+BEGIN TRANSACTION

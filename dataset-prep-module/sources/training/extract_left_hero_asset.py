@@ -47,4 +47,4 @@ def extract_left_hero_asset(image_path, output_path, target_size=1024, padding=8
     print(f"Successfully saved complete left-side hero asset to: {os.path.abspath(output_path)}")
 
 # Execution
-extract_left_hero_asset('../images/input/curated/girl-1.png', 'images/output/heroine_girl_1_base.png')
+extract_left_hero_asset('../../images/input/curated/girl-1.png', 'images/output/heroine_girl_1_base.png')
