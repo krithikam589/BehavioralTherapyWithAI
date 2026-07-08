@@ -1,0 +1,18 @@
+services:
+  pgvector-db:
+    image: pgvector/pgvector:pg16
+    container_name: local_ai_postgres
+    restart: unless-stopped
+    env_file:
+      # This explicitly tells Docker to look in the parent folder
+      - ../.env
+    environment:
+      POSTGRES_USER: ai_admin
+      POSTGRES_DB: multi_modal_storage
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata_vector:/var/lib/postgresql/data
+
+volumes:
+  pgdata_vector:

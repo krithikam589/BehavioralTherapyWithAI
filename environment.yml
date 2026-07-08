@@ -13,14 +13,15 @@ dependencies:
       - requests
       - pillow
       - google-genai
+      - psycopg
+      - torch
+      - sentence-transformers
+      - transformers
   - pandas
   - langgraph
   - typing-extensions
   - pydantic
   - matplotlib
-  - sentence-transformers
-  - torch
-  - transformers
   - botocore
   - boto3
   - protobuf
