@@ -14,9 +14,11 @@ dependencies:
       - pillow
       - google-genai
       - psycopg
+      - psycopg-pool
       - torch
       - sentence-transformers
       - transformers
+      - fal-client
   - pandas
   - langgraph
   - typing-extensions

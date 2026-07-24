@@ -68,13 +68,13 @@ def calculate_inverse_document_frequencies(db_rows: list) -> dict:
     word_document_counts = Counter()
 
     for row in db_rows:
-        prompt_text = (
+        image_prompt = (
                 row.get("full_positive_prompt") or
                 row.get("Prompt") or
                 row.get("Base Prompt") or
                 row.get("description") or ""
         )
-        tokens = clean_text_to_tokens(prompt_text)
+        tokens = clean_text_to_tokens(image_prompt)
         for token in tokens:
             word_document_counts[token] += 1
 
@@ -149,7 +149,7 @@ def find_best_db_row(filename: str, db_rows: list, idf_weights: dict) -> tuple[O
             continue
 
         # Corrected Column Fallbacks matching your schema layouts
-        prompt_text = (
+        image_prompt = (
                 row.get("full_positive_prompt") or
                 row.get("Prompt") or
                 row.get("Base Prompt") or
@@ -157,7 +157,7 @@ def find_best_db_row(filename: str, db_rows: list, idf_weights: dict) -> tuple[O
                 ""
         )
 
-        score = calculate_match_confidence_tfidf(filename, prompt_text, idf_weights)
+        score = calculate_match_confidence_tfidf(filename, image_prompt, idf_weights)
 
         if score > highest_score:
             highest_score = score

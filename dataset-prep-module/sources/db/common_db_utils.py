@@ -16,7 +16,7 @@ class CommonDBUtils:
         # Fallback to reconstructing the URI
         host = os.getenv("POSTGRES_HOST", "localhost")
         db = os.getenv("POSTGRES_DB", "claro")
-        user = os.getenv("POSTGRES_USER", "postgres")
+        user = os.getenv("POSTGRES_USERNAME", "postgres")
         password = os.getenv("POSTGRES_PASSWORD", "")
         port = os.getenv("POSTGRES_PORT", "5432")
 

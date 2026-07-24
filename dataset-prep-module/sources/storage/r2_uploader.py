@@ -1,6 +1,7 @@
 # %%
 import os
 import mimetypes
+import shutil
 from pathlib import Path
 import boto3
 from botocore.exceptions import ClientError
@@ -9,6 +10,24 @@ from dotenv import load_dotenv
 # Load environment variables from the .env file
 load_dotenv()
 # %%
+def generate_object_key(category: str, filename: str) -> str:
+    """
+    Constructs the 'folder' path for the object storage.
+    Converts 'Routine: Dental Hygiene' into 'routine/dental-hygiene/filename.png'
+    """
+    if not category:
+        return f"uncategorized/{filename}"
+
+    # Clean the category string to be URL and folder friendly
+    # Example: 'Routine: Dental Hygiene' -> 'routine-dental-hygiene'
+    clean_category = category.replace(":", "").strip().lower()
+    clean_category = clean_category.replace(" ", "-")
+
+    # Split by dashes and reconstruct as a path if desired,
+    # or just use the clean category as the primary folder.
+    return f"{clean_category}/{filename}"
+
+
 class R2Uploader:
     def __init__(self):
         """
@@ -33,23 +52,71 @@ class R2Uploader:
             aws_secret_access_key=self.secret_key,
             region_name="auto" # Cloudflare R2 uses 'auto' for regional routing
         )
+    def get_r2_domain(self) -> str:
+        return f"https://{self.account_id}.r2.cloudflarestorage.com/{self.bucket_name}"
 
-    def generate_object_key(self, category: str, filename: str) -> str:
+    def get_presigned_lora_url(self,object_key: str, expiration: int = 3600) -> str:
         """
-        Constructs the 'folder' path for the object storage.
-        Converts 'Routine: Dental Hygiene' into 'routine/dental-hygiene/filename.png'
+        Generates a secure, temporary URL so Replicate/Fal.ai can download your LoRA
+        from a private R2 bucket without exposing your security credentials.
         """
-        if not category:
-            return f"uncategorized/{filename}"
 
-        # Clean the category string to be URL and folder friendly
-        # Example: 'Routine: Dental Hygiene' -> 'routine-dental-hygiene'
-        clean_category = category.replace(":", "").strip().lower()
-        clean_category = clean_category.replace(" ", "-")
+        return self.s3_client.generate_presigned_url(
+            ClientMethod='get_object',
+            Params={
+                'Bucket': self.bucket_name,
+                'Key': object_key
+            },
+            ExpiresIn=expiration
+        )
 
-        # Split by dashes and reconstruct as a path if desired,
-        # or just use the clean category as the primary folder.
-        return f"{clean_category}/{filename}"
+    def zip_and_upload(self, local_dir: str, zip_filename: str) -> str:
+        """Zips the local dataset and uploads it back to R2."""
+        zip_path = f"{zip_filename}.zip"
+
+        print(f"📦 Zipping dataset into {zip_path}...")
+        # shutil.make_archive automatically handles zipping an entire directory
+        shutil.make_archive(zip_filename, 'zip', local_dir)
+
+        print("☁️ Uploading zip file back to R2...")
+        r2_zip_key = f"datasets/{zip_path}"  # Saving it in a neat 'datasets' folder
+
+        self.s3_client.upload_file(
+            Filename=zip_path,
+            Bucket=self.bucket_name,
+            Key=r2_zip_key
+        )
+
+        print("✅ Zip uploaded successfully!")
+        return r2_zip_key
+
+    def download_folder_from_r2(self,prefix: str, local_dir: str):
+        """Downloads all images and .txt captions from a specific R2 folder."""
+        print(f"📥 Downloading dataset from R2: '{prefix}'...")
+        Path(local_dir).mkdir(parents=True, exist_ok=True)
+
+        paginator = self.s3_client.get_paginator('list_objects_v2')
+        pages = paginator.paginate(Bucket=self.bucket_name, Prefix=prefix)
+
+        downloaded_count = 0
+        for page in pages:
+            if 'Contents' not in page:
+                continue
+
+            for obj in page['Contents']:
+                file_key = obj['Key']
+                # Only download our images and caption files
+                if file_key.endswith(('.png', '.jpg', '.jpeg', '.webp', '.txt')):
+                    # Extract just the filename so we don't recreate the whole folder tree locally
+                    filename: str = os.path.basename(file_key)
+                    if not filename:
+                        continue  # Skip directory markers
+
+                    local_file_path = os.path.join(local_dir, filename)
+                    self.s3_client.download_file(self.bucket_name, file_key, local_file_path)
+                    downloaded_count += 1
+
+        print(f"✅ Downloaded {downloaded_count} files to local temporary folder.")
 
     def upload_image(self, local_file_path: str, category: str) -> bool:
         """
@@ -62,7 +129,7 @@ class R2Uploader:
             return False
 
         # Build the destination 'folder' path inside R2
-        object_key = self.generate_object_key(category, path_obj.name)
+        object_key = generate_object_key(category, path_obj.name)
 
         # Dynamically determine if this is a PNG, JPEG, etc. so browsers render it correctly
         content_type, _ = mimetypes.guess_type(local_file_path)
@@ -88,7 +155,7 @@ class R2Uploader:
             print(f"❌ Unexpected error uploading '{path_obj.name}': {e}")
             return False
 
-    def upload_folder(self, local_folder_path: str, target_folder_name: str = None) -> list:
+    def upload_folder(self, local_folder_path: str, target_folder_name: str = '') -> list:
         """
         Uploads an entire directory of images to R2.
         If target_folder_name is not provided, it maps identically to the local folder's name.
@@ -136,8 +203,8 @@ class R2Uploader:
 
         print(f"✅ Batch upload complete. Successfully uploaded {len(uploaded_keys)} files to '{bucket_prefix}/'.")
         return uploaded_keys
-# %%
-    def upload_lora(self, local_file_path: str, custom_name: str = None) -> str:
+    # %%
+    def upload_lora(self, local_file_path: str, custom_name: str = '') -> str:
         """
         Uploads a trained .safetensors LoRA file to R2.
         Places it in a dedicated 'models/loras/' directory for clean organization.
@@ -189,7 +256,7 @@ if __name__ == "__main__":
     # uploader.upload_image(mock_file, mock_category)
 
     # Folder Upload of the trainind dataset of images
-    MODULE_BASE_DIR = Path(os.getcwd()).resolve().parent
-    uploader.upload_folder(str(MODULE_BASE_DIR)+'/images/output/milo-images')
-    uploader.upload_folder(str(MODULE_BASE_DIR)+'/images/output/ivy-images')
+    #MODULE_BASE_DIR = Path(os.getcwd()).resolve().parent
+    #uploader.upload_folder(str(MODULE_BASE_DIR)+'/images/output/milo-images')
+    #uploader.upload_folder(str(MODULE_BASE_DIR)+'/images/output/ivy-images')
 # %%

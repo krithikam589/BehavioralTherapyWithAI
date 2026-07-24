@@ -5,7 +5,6 @@ import sys
 import tarfile
 import replicate
 from pathlib import Path
-import boto3
 import requests
 from dotenv import load_dotenv
 
@@ -21,21 +20,8 @@ from storage.r2_uploader import R2Uploader
 # Load credentials from .env
 load_dotenv()
 
-R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID")
-R2_ACCESS_KEY = os.getenv("R2_ACCESS_KEY")
-R2_SECRET_KEY = os.getenv("R2_SECRET_KEY")
-R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME")
 REPLICATE_API_TOKEN = os.getenv("REPLICATE_API_TOKEN")
 REPLICATE_USERNAME = os.getenv("REPLICATE_USERNAME")
-
-# Initialize the S3 client configured for Cloudflare R2
-s3_client = boto3.client(
-    service_name="s3",
-    endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
-    aws_access_key_id=R2_ACCESS_KEY,
-    aws_secret_access_key=R2_SECRET_KEY,
-    region_name="auto"
-)
 
 async def train_and_upload_tensor_to_r2(dataset_zip_url: str, trigger_word: str, model_container: str):
 
@@ -178,72 +164,9 @@ async def train_and_upload_tensor_to_r2(dataset_zip_url: str, trigger_word: str,
             shutil.rmtree(current_dir / temp_tar)
 
 
-def download_folder_from_r2(prefix: str, local_dir: str):
-    """Downloads all images and .txt captions from a specific R2 folder."""
-    print(f"📥 Downloading dataset from R2: '{prefix}'...")
-    Path(local_dir).mkdir(parents=True, exist_ok=True)
-
-    paginator = s3_client.get_paginator('list_objects_v2')
-    pages = paginator.paginate(Bucket=R2_BUCKET_NAME, Prefix=prefix)
-
-    downloaded_count = 0
-    for page in pages:
-        if 'Contents' not in page:
-            continue
-
-        for obj in page['Contents']:
-            file_key = obj['Key']
-            # Only download our images and caption files
-            if file_key.endswith(('.png', '.jpg', '.jpeg', '.webp', '.txt')):
-                # Extract just the filename so we don't recreate the whole folder tree locally
-                filename = os.path.basename(file_key)
-                if not filename:
-                    continue  # Skip directory markers
-
-                local_file_path = os.path.join(local_dir, filename)
-                s3_client.download_file(R2_BUCKET_NAME, file_key, local_file_path)
-                downloaded_count += 1
-
-    print(f"✅ Downloaded {downloaded_count} files to local temporary folder.")
-
-def zip_and_upload(local_dir: str, zip_filename: str) -> str:
-    """Zips the local dataset and uploads it back to R2."""
-    zip_path = f"{zip_filename}.zip"
-
-    print(f"📦 Zipping dataset into {zip_path}...")
-    # shutil.make_archive automatically handles zipping an entire directory
-    shutil.make_archive(zip_filename, 'zip', local_dir)
-
-    print("☁️ Uploading zip file back to R2...")
-    r2_zip_key = f"datasets/{zip_path}"  # Saving it in a neat 'datasets' folder
-
-    s3_client.upload_file(
-        Filename=zip_path,
-        Bucket=R2_BUCKET_NAME,
-        Key=r2_zip_key
-    )
-
-    print("✅ Zip uploaded successfully!")
-    return r2_zip_key
-
-def generate_presigned_url(object_key: str, expiration_seconds: int = 3600) -> str:
-    """
-    Generates a secure, temporary URL that Replicate can use to download the dataset.
-    Default expiration is 1 hour (3600 seconds), which is plenty of time for Replicate to grab it.
-    """
-    print("🔐 Generating secure presigned URL...")
-    url = s3_client.generate_presigned_url(
-        ClientMethod='get_object',
-        Params={
-            'Bucket': R2_BUCKET_NAME,
-            'Key': object_key
-        },
-        ExpiresIn=expiration_seconds
-    )
-    return url
-
 if __name__ == "__main__":
     # Configuration
+    r2_uploader = R2Uploader()
     character_name = 'ivy'
     trigger_text= 'chr1Vy'
     target_r2_folder = f"{character_name}-images/"  # The folder where your images and captions live
@@ -252,13 +175,13 @@ if __name__ == "__main__":
 
     try:
         # Step 1: Pull everything down
-        download_folder_from_r2(target_r2_folder, temp_local_dir)
+        r2_uploader.download_folder_from_r2(target_r2_folder, temp_local_dir)
 
         # Step 2 & 3: Zip it up and push it to R2
-        uploaded_zip_key = zip_and_upload(temp_local_dir, zip_name)
+        uploaded_zip_key = r2_uploader.zip_and_upload(temp_local_dir, zip_name)
 
         # Step 4: Get the secure Replicate URL
-        replicate_ready_url = generate_presigned_url(uploaded_zip_key)
+        replicate_ready_url = r2_uploader.get_presigned_lora_url (uploaded_zip_key)
 
         print("\n🎉 DATASET READY FOR TRAINING!")
         print("-" * 50)
@@ -268,7 +191,7 @@ if __name__ == "__main__":
         print("(Note: This URL will self-destruct in 60 minutes for security.)")
 
         # ✅ CORRECT: You must boot up the async event loop to actually run the code
-        asyncio.run(train_and_upload_tensor_to_r2(dataset_zip_url=replicate_ready_url, trigger_word=f"{trigger_text}", model_container=f"{character_name}-lora-model"))
+        asyncio.run(train_and_upload_tensor_to_r2(dataset_zip_url=replicate_ready_url, trigger_word=f"{trigger_text}", model_container=f"{character_name}-educational-lora"))
 
     finally:
         # Clean up the local hard drive so we don't waste space
