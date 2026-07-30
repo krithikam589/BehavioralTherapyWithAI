@@ -3,6 +3,7 @@ import csv
 import os
 import sys
 import asyncio
+import time
 from typing import LiteralString, cast, Dict, Any
 
 import requests
@@ -106,8 +107,8 @@ def ingest_story_csv_to_postgres(csv_filepath: str, db_url: str):
                         insert_prompt_sql : LiteralString = """
                             INSERT INTO claro3l.keyframes (story_id, frame_order, filename_slug, flux_generic_pose_prompt, flux_keyframe_image_prompt,
                                                            enriched_flux_environment_rationale, enriched_flux_generic_pose_prompt,
-                                                           enriched_flux_keyframe_image_prompt, outfit_override)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                                           enriched_flux_keyframe_image_prompt,audited_prompt, outfit_override, audited)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                             RETURNING id;
                         """
                         insert_video_sql: LiteralString = """
@@ -120,8 +121,6 @@ def ingest_story_csv_to_postgres(csv_filepath: str, db_url: str):
                             # Convert empty strings to actual Postgres NULLs for the override
                             outfit = frame['Outfit Override'].strip()
                             outfit_val = outfit if outfit else None
-                            print("Enriched keyframe Image prompt: ", frame['Enriched FLUX Keyframe Image Prompt'])
-                            print("Enriched Generic Pose prompt: ", frame['Enriched FLUX Keyframe Image Prompt'])
                             cursor.execute(
                                 insert_prompt_sql,
                                 (
@@ -133,6 +132,7 @@ def ingest_story_csv_to_postgres(csv_filepath: str, db_url: str):
                                     frame['Enriched FLUX Environment Rationale'].strip(),
                                     frame['Enriched FLUX Generic Pose Prompt'].strip(),
                                     frame['Enriched FLUX Keyframe Image Prompt'].strip(),
+                                    frame['Audited Prompt'].strip(),
                                     outfit_val
                                 )
                             )
@@ -410,10 +410,144 @@ async def generate_and_upload_fal_flux_controlnet_keyframe(
             """, (job_id,))
             await conn.commit()
 
-async def process_pending_image_queue_flux_lora(character: str, routine_category: str, db_uri: str, secure_lora_url: str,  with_controlnet: bool = True):
+async def generate_and_upload_leonardo_keyframes(job_id: int,
+        final_prompt: str,
+        base_image_id: str,
+        filename: str,
+        r2_folder: str,
+        conn: psycopg.AsyncConnection
+):
+    """
+    Iterates through PostgreSQL keyframes, triggers the Leonardo AI generation API,
+    polls for completion, and archives the resulting images directly into Cloudflare R2.
+    """
+    uploader = R2Uploader()
+    temp_filename = f"{filename}.png"
+    leonardo_api_key = os.getenv("LEONARDO_API_KEY")
+    leonardo_style_id = os.getenv("LEONARDO_DEFAULT_STYLE_ID")
+
+    headers = {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "authorization": f"Bearer {leonardo_api_key}"
+    }
+
+    # API Payload Generation Block
+    base_url = "https://cloud.leonardo.ai/api/rest"
+    payload = {
+        "model": "gemini-2.5-flash-image",
+        "public": False,
+        "parameters": {
+            "height": 1024,
+            "width": 1024,
+            "prompt_enhance": "OFF",
+            "quantity": 1,
+            "prompt": final_prompt,
+            "style_ids": [leonardo_style_id],
+            "guidances": {
+                "image_reference": [
+                    {
+                        "image": {
+                            "id": base_image_id,
+                            "type": "UPLOADED"
+                        },
+                        "strength": "MID"
+                    }
+                ]
+            }
+        }
+    }
+
+    try:
+        response = requests.post(f"{base_url}/v2/generations", json=payload, headers=headers)
+        response.raise_for_status()
+        res_data = response.json()
+
+        # Extract generation ID from Leonardo response structure
+        generation_id = res_data.get("generate", {}).get("generationId")
+        if not generation_id:
+            print(f"   ❌ Failed to retrieve generationId for {filename}. Response: {res_data}")
+            return
+
+        print(f"   ⏳ Generation queued (ID: {generation_id}). Polling for asset...")
+
+        # 3. Polling Loop for Completion
+        image_url = None
+        max_polls = 30
+        poll_interval = 10  # seconds
+
+        for attempt in range(max_polls):
+            time.sleep(poll_interval)
+            poll_res = requests.get(f"{base_url}/v1/generations/{generation_id}", headers=headers)
+            poll_res.raise_for_status()
+            poll_data = poll_res.json()
+
+            generations = poll_data.get("generations_by_pk", {})
+            status = generations.get("status")
+
+            if status == "COMPLETE":
+                images = generations.get("generated_images", [])
+                if images:
+                    image_url: str = images[0].get("url")
+                break
+            elif status == "FAILED":
+                print(f"   ❌ Leonardo generation failed on server for {filename}.")
+                break
+            else:
+                print(f"   [PROCESSING] Status: {status}... (Attempt {attempt + 1}/{max_polls})")
+
+        if not image_url:
+            print(f"   ❌ Timed out or failed to fetch image URL for {filename}.")
+            return
+
+        # 4. Download Image Locally
+        print(f"   📥 Downloading image payload...")
+        img_res = requests.get(image_url, stream=True)
+        img_res.raise_for_status()
+
+        with open(temp_filename, "wb") as f:
+            for chunk in img_res.iter_content(chunk_size=8192):
+                f.write(chunk)
+
+        # 5. Push to Cloudflare R2 under structured path
+        print(f"   ☁️ Uploading to R2 under '{r2_folder}/'...")
+        uploader.upload_image(temp_filename, r2_folder)
+        r2_domain = r2_uploader.get_r2_domain()
+        final_r2_keyframe_url = f"{r2_domain}/{r2_folder}/{temp_filename}"
+
+        # 6. Update Database State
+        async with conn.cursor() as cursor:
+            await cursor.execute("""
+                        UPDATE claro3l.keyframes 
+                        SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'image_ready'), 
+                            r2_leonardo_keyframe_image_url = %s 
+                        WHERE id = %s
+                    """, (final_r2_keyframe_url, job_id))
+            await conn.commit()
+        # Clean up local temporary file
+        if os.path.exists(temp_filename):
+            os.remove(temp_filename)
+
+        print(f"   ✅ Success! {filename}.png archived to R2.")
+        print(f"✅ [JOB {job_id}] State updated to 'image_ready'.")
+
+    except Exception as e:
+        print(f"❌ [JOB {job_id}] Failed: {e}")
+        if os.path.exists(temp_filename):
+            os.remove(temp_filename)
+        async with conn.cursor() as cursor:
+            await cursor.execute("""
+                UPDATE claro3l.keyframes 
+                SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'failed') 
+                WHERE id = %s
+            """, (job_id,))
+            await conn.commit()
+
+async def process_pending_image_queue(character: str, routine_category: str, db_uri: str, secure_lora_url: str,  with_controlnet: bool = True, api_source: str = "fal.ai"):
     """
     Stateless worker that polls the database for ANY pending image jobs,
     assembles their dynamic prompts, and fires them concurrently.
+    api_source = "fal.ai" or "leonardo.ai"
     """
     print("\n🔍 Polling PostgreSQL for 'pending' image jobs...")
 
@@ -435,6 +569,7 @@ async def process_pending_image_queue_flux_lora(character: str, routine_category
                         'routine_category', s.routine_category) AS keyframe_info,
                     json_build_object(
                         'character_name', c.character_name,
+                        'init_image_id', c.init_image_id,
                         'trigger_word', c.trigger_word, 
                         'core_physical', c.core_physical, 
                         'default_outfit', c.default_outfit,
@@ -461,7 +596,7 @@ async def process_pending_image_queue_flux_lora(character: str, routine_category
                 print("📭 No pending image jobs found in queue.")
                 return
 
-            print(f"🚀 Found {len(pending_jobs)} pending jobs. Executing Fal.ai batch...")
+            print(f"🚀 Found {len(pending_jobs)} pending jobs. Executing {api_source} batch...")
 
             # Fetch App style
             await cursor.execute("""
@@ -482,35 +617,46 @@ async def process_pending_image_queue_flux_lora(character: str, routine_category
 
             async def throttled_job(job_in_hand):
                 async with semaphore:
-                    final_flux_keyframe_prompt = PromptAssembler.compile_keyframe_prompt(job_in_hand['keyframe_info'], job_in_hand['character_info'], job_in_hand['grammer'], app_style_info)
-                    final_flux_generic_pose_prompt = PromptAssembler.compile_generic_pose_prompt(job_in_hand['keyframe_info'], app_style_info)
+                    final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt(job_in_hand['keyframe_info'], job_in_hand['character_info'], job_in_hand['grammer'], app_style_info)
+                    final_generic_pose_prompt = PromptAssembler.compile_generic_pose_prompt(job_in_hand['keyframe_info'], app_style_info)
                     # We strip negative prompts here because FLUX models do not support them.
                     keyframe_info = job_in_hand['keyframe_info']
                     character_info = job_in_hand['character_info']
                     filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}"
-                    r2_folder = f"stories/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
 
-                    if with_controlnet:
-                        await generate_and_upload_fal_flux_controlnet_keyframe(
+                    if api_source == "leonardo.ai":
+                        r2_folder = f"stories/leonardo/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
+                        await generate_and_upload_leonardo_keyframes(
                             job_id=keyframe_info['id'],
-                            generic_pose_prompt=final_flux_generic_pose_prompt,
-                            final_prompt=final_flux_keyframe_prompt,
-                            lora_url=secure_lora_url,
+                            final_prompt=final_keyframe_prompt,
+                            base_image_id=character_info['init_image_id'],
                             filename=filename,
                             r2_folder=r2_folder,
                             conn=conn
                         )
                     else:
-                        await generate_and_upload_fal_flux_keyframe(
-                            job_id=keyframe_info['id'],
-                            final_prompt=final_flux_keyframe_prompt,
-                            secure_lora_url=secure_lora_url,
-                            filename=filename,
-                            r2_folder=r2_folder,
-                            conn=conn
-                        )
+                        r2_folder = f"stories/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
+                        if with_controlnet:
+                            await generate_and_upload_fal_flux_controlnet_keyframe(
+                                job_id=keyframe_info['id'],
+                                generic_pose_prompt=final_generic_pose_prompt,
+                                final_prompt=final_keyframe_prompt,
+                                lora_url=secure_lora_url,
+                                filename=filename,
+                                r2_folder=r2_folder,
+                                conn=conn
+                            )
+                        else:
+                            await generate_and_upload_fal_flux_keyframe(
+                                job_id=keyframe_info['id'],
+                                final_prompt=final_keyframe_prompt,
+                                secure_lora_url=secure_lora_url,
+                                filename=filename,
+                                r2_folder=r2_folder,
+                                conn=conn
+                            )
 
-            tasks = [throttled_job(job) for job in pending_jobs[:1]]
+            tasks = [throttled_job(job) for job in pending_jobs]
             await asyncio.gather(*tasks)
             print("\n✅ Queue processing complete.")
 
@@ -526,14 +672,14 @@ if __name__ == "__main__":
 
     DB_URI = CommonDBUtils().get_db_uri()
 
-    # story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts.csv"
-    # ingest_story_csv_to_postgres(str(story_csv_path), DB_URI)
+    story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts.csv"
+    ingest_story_csv_to_postgres(str(story_csv_path), DB_URI)
 
-    target_routine: str = "Dental Hygiene"
-    target_character: str = "Milo"
-    r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
+    target_routine: str = "Morning"
+    #target_character: str = "Milo"
+    #r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
 
-    print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
-    secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
+    #print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
+    #secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
 
-    asyncio.run(process_pending_image_queue_flux_lora(target_character,target_routine, DB_URI, secured_lora_url))
+    #asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI, secured_lora_url,False, "leonardo.ai"))

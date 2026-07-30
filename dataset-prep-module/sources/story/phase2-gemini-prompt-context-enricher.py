@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
 
-from story.gemini_prompt_enricher import PromptAudit, PromptAuditor
+from story.gemini_prompt_audit_and_enricher import PromptAudit, PromptAuditor
 
 load_dotenv()
 try:
@@ -67,10 +67,14 @@ def enrich_prompts_with_gemini(input_csv: Path, output_csv: Path):
     except Exception as e:
         raise ValueError(f"❌ Failed to read CSV. Make sure {input_csv} exists. Error: {e}")
 
-    # Defensively initialize new columns to prevent KeyErrors during iteration
-    df['Enriched Environment Rationale'] = ""
-    df['Enriched FLUX Generic Pose Prompt'] = ""
-    df['Enriched FLUX Keyframe Image Prompt'] = ""
+    # Add this conditional check before your loop or right after pd.read_csv()
+    for col in [
+        'Enriched FLUX Environment Rationale',
+        'Enriched FLUX Generic Pose Prompt',
+        'Enriched FLUX Keyframe Image Prompt'
+    ]:
+        if col not in df.columns:
+            df[col] = ""
 
     print(f"🤖 Booting Gemini to enrich {len(df)} frames...\n")
 
@@ -84,6 +88,8 @@ def enrich_prompts_with_gemini(input_csv: Path, output_csv: Path):
         if pd.isna(keyframe_prompt) or not str(keyframe_prompt).strip():
             continue
         if pd.isna(generic_prompt) or not str(generic_prompt).strip():
+            continue
+        if row.get('Audited'):
             continue
 
         print(f"🎬 Processing: [{routine}] {story} - Frame {row['Frame Order']}")
@@ -134,8 +140,8 @@ def enrich_prompts_with_gemini(input_csv: Path, output_csv: Path):
 
 
 if __name__ == "__main__":
-    INPUT_FILE =  MODULE_BASE_DIR / "csv/claro_therapeutic_story_routine_prompts_v5.csv"
-    OUTPUT_FILE = MODULE_BASE_DIR / "csv/claro_therapeutic_enriched_story_prompts.csv"
+    INPUT_FILE =  MODULE_BASE_DIR / "csv/claro_therapeutic_enriched_story_prompts.csv"
+    OUTPUT_FILE = MODULE_BASE_DIR / "csv/claro_therapeutic_enriched_story_prompts_v2.csv"
 
     # You will need to `pip install pandas` if you haven't already.
     enrich_prompts_with_gemini(INPUT_FILE, OUTPUT_FILE)

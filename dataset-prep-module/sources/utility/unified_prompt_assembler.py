@@ -1,5 +1,7 @@
 from typing import Optional, Dict, Any
 
+from story.gemini_prompt_audit_and_enricher import PromptAuditor
+
 
 class PromptAssembler:
     """
@@ -52,7 +54,7 @@ class PromptAssembler:
             print(
                 f"⚠️ Formatting Warning: Unmapped placeholder {e} in prompt. Falling back to explicit string replacement.")
             # Defensive fallback in case the database prompt uses slightly malformed brackets
-            keyframe_prompt =  keyframe_info['enriched_flux_environment_rationale'] + keyframe_info['enriched_flux_keyframe_image_prompt'].replace("{character_description}", char_desc) \
+            keyframe_prompt =  keyframe_info['enriched_flux_environment_rationale'] + keyframe_info['audited_prompt'].replace("{character_description}", char_desc) \
                 .replace("{active_outfit}", active_outfit) \
                 .replace("{base_noun}", base_noun) \
                 .replace("{pronoun_subject}", p_sub) \
@@ -65,6 +67,7 @@ class PromptAssembler:
         else:
             final_positive = keyframe_prompt
         # Clean up any accidental double spaces created by empty prefixes/suffixes
+        final_positive = PromptAuditor.force_trigger_to_front(final_positive, character_info.get('trigger_word', ''))
         return " ".join(final_positive.split())
 
     @staticmethod

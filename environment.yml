@@ -19,6 +19,7 @@ dependencies:
       - sentence-transformers
       - transformers
       - fal-client
+      - sqlalchemy
   - pandas
   - langgraph
   - typing-extensions
@@ -28,3 +29,4 @@ dependencies:
   - boto3
   - protobuf
   - replicate
+  - flask

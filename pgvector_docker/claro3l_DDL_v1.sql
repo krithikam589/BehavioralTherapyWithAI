@@ -127,10 +127,13 @@ CREATE TABLE IF NOT EXISTS claro3l.keyframes (
     enriched_flux_environment_rationale TEXT DEFAULT NULL,
     enriched_flux_generic_pose_prompt TEXT NOT NULL,
     enriched_flux_keyframe_image_prompt TEXT NOT NULL,
+    audited_prompt TEXT NOT NULL,
+    audited BOOL DEFAULT FALSE,
     outfit_override TEXT DEFAULT NULL,
     status_id INTEGER NOT NULL DEFAULT 1,
     r2_fal_flux_generic_image_url TEXT DEFAULT NULL,
     r2_fal_flux_keyframe_image_url TEXT DEFAULT NULL,
+    r2_leonardo_keyframe_image_url TEXT DEFAULT NULL,
     FOREIGN KEY(story_id) REFERENCES claro3l.stories(id) ON DELETE CASCADE,
     FOREIGN KEY(status_id) REFERENCES claro3l.job_statuses(id) ON DELETE RESTRICT,
     UNIQUE (story_id, frame_order, filename_slug, flux_keyframe_image_prompt)
