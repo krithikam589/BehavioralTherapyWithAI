@@ -9,8 +9,6 @@ from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
 
-from story.gemini_prompt_audit_and_enricher import PromptAudit, PromptAuditor
-
 load_dotenv()
 try:
     # This executes when running normally via terminal or PyCharm "Run" (e.g., python script.py)

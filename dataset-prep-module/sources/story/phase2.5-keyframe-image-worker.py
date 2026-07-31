@@ -1,17 +1,17 @@
+import asyncio
 import base64
-import csv
 import os
 import sys
-import asyncio
 import time
-from typing import LiteralString, cast, Dict, Any
-
-import requests
-import psycopg
-from psycopg.rows import dict_row
 from pathlib import Path
-from dotenv import load_dotenv
+from typing import cast, Dict
+
 import fal_client
+import psycopg
+import replicate
+import requests
+from dotenv import load_dotenv
+from psycopg.rows import dict_row
 
 from db.common_db_utils import CommonDBUtils
 from utility.unified_prompt_assembler import PromptAssembler
@@ -24,140 +24,134 @@ r2_uploader = R2Uploader()
 
 load_dotenv()
 
-################################################## CSV UPLOAD ###########################################################
+################################################## Replicate Approach ###########################################################
 
-def ingest_story_csv_to_postgres(csv_filepath: str, db_url: str):
+async def generate_structural_dummy_replicate(
+        action_description: str,
+        filename: str
+) -> str | None:
     """
-    Parses the normalized CSV and safely upserts the hierarchical data into PostgreSQL.
-    Maps Routine Category -> Story Name -> Frames -> Video Prompts.
+    Generates a cheap, fast reference pose using FLUX Schnell (no LoRA)
+    and uploads it to R2 for the ControlNet to use later.
     """
-    print(f"📄 Parsing CSV: {csv_filepath}...")
+    uploader = R2Uploader()
 
-    routines_map = {}
+    # We strip out the specific character trigger and just use generic terms.
+    # The goal is purely to get the arms, legs, and objects in the right place.
+    generic_prompt = (
+        f"A generic child {action_description}. "
+        "Minimalist 2D flat vector illustration, pure solid white background, thick black outlines."
+    )
 
-    if not os.path.exists(csv_filepath):
-        print(f"❌ File not found: {csv_filepath}")
-        return
-
-    if not db_url:
-        print("❌ Missing DATABASE_URL in environment.")
-        return
+    print(f"🚀 Generating fast structural dummy for: {filename}...")
 
     try:
-        # 1. Parse CSV into a Composite-Keyed Dictionary
-        with open(csv_filepath, mode='r', encoding='utf-8-sig') as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                r_category = row['Routine Category'].strip()
-                s_name = row['Story Name'].strip()
-                s_desc = row['Story Description'].strip()
+        # We use FLUX Schnell here because it requires only 4 steps, making it
+        # significantly cheaper and faster than FLUX Dev for structural references.
+        output = await asyncio.to_thread(
+            replicate.run,
+            "black-forest-labs/flux-schnell",
+            input={
+                "prompt": generic_prompt,
+                "num_outputs": 1,
+                "aspect_ratio": "16:9",
+                "output_format": "png"
+            }
+        )
 
-                # The composite key prevents distinct stories in the same category from merging
-                story_key = (r_category, s_name)
+        image_url = output[0] if isinstance(output, list) else output
+        if not image_url:
+            raise ValueError("No image URL returned from API.")
 
-                if story_key not in routines_map:
-                    routines_map[story_key] = {
-                        "routine_category": r_category,
-                        "story_name": s_name,
-                        "description": s_desc,
-                        "frames": []
-                    }
+        print(f"📥 Downloading dummy image...")
+        response = await asyncio.to_thread(requests.get, image_url)
+        response.raise_for_status()
 
-                # Defensively capture the description if it appears on a later row
-                if s_desc and not routines_map[story_key]["description"]:
-                    routines_map[story_key]["description"] = s_desc
+        output_dir = Path("temp_poses")
+        output_dir.mkdir(exist_ok=True)
+        local_filepath = output_dir / f"{filename}.png"
 
-                routines_map[story_key]["frames"].append(row)
+        with open(local_filepath, "wb") as f:
+            f.write(response.content)
 
-        print(f"✅ Found {len(routines_map)} distinct stories. Connecting to PostgreSQL...")
+        print(f"☁️ Uploading dummy pose to R2 'poses/' directory...")
+        r2_folder = "poses"
 
-        # Establish connection using psycopg v3 (automatically closes on exit)
-        with psycopg.connect(db_url, row_factory=dict_row) as conn:
-            # Explicit transaction management in psycopg 3
-            with conn.transaction():
-                with conn.cursor() as cursor:
-                    for routine_category, data in routines_map.items():
-                        print(f"🔄 Processing Routine: {routine_category}")
+        # Upload using your existing architecture
+        await asyncio.to_thread(
+            uploader.upload_image,
+            local_file_path=str(local_filepath),
+            category=r2_folder
+        )
 
-                        # 1. UPSERT the Parent Story
-                        # or update the description if it already exists, securely returning the ID.
-                        upsert_story_sql: LiteralString= """
-                            INSERT INTO claro3l.stories (routine_category, story_name, description)
-                            VALUES (%s, %s, %s)
-                            ON CONFLICT (routine_category, story_name)
-                            DO UPDATE SET
-                                description = EXCLUDED.description
-                            RETURNING id;
-                        """
-                        cursor.execute(upsert_story_sql, (
-                            data["routine_category"],
-                            data["story_name"],
-                            data["description"] if data["description"] else None
-                        ))
+        # Clean up local file
+        if local_filepath.exists():
+            os.remove(local_filepath)
 
-                        story_id = cast(Dict[str, Any], cursor.fetchone())['id']
+        r2_domain = r2_uploader.get_r2_domain()
+        final_r2_url = f"{r2_domain}/{r2_folder}/{filename}.png"
+        print(f"✅ Structural dummy ready at: {final_r2_url}")
 
-                        # 2. Flush Old Frames
-                        # To prevent duplicate keyframes from stacking up on subsequent CSV uploads,
-                        # we wipe the existing frames for this specific story_id.
-                        # The CASCADE constraint doesn't cover CSV re-uploads, only parent deletion.
-                        cursor.execute("DELETE FROM claro3l.keyframes WHERE story_id = %s;", (story_id,))
+        return final_r2_url
 
-                        # 3. Batch Insert New Frames
-                        insert_prompt_sql : LiteralString = """
-                            INSERT INTO claro3l.keyframes (story_id, frame_order, filename_slug, flux_generic_pose_prompt, flux_keyframe_image_prompt,
-                                                           enriched_flux_environment_rationale, enriched_flux_generic_pose_prompt,
-                                                           enriched_flux_keyframe_image_prompt,audited_prompt, outfit_override, audited)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                            RETURNING id;
-                        """
-                        insert_video_sql: LiteralString = """
-                            INSERT INTO claro3l.videos 
-                            (keyframe_id, motion_prompt)
-                            VALUES (%s, %s);
-                        """
+    except Exception as e:
+        print(f"❌ Dummy Generation Failed: {e}")
+        return None
 
-                        for frame in data["frames"]:
-                            # Convert empty strings to actual Postgres NULLs for the override
-                            outfit = frame['Outfit Override'].strip()
-                            outfit_val = outfit if outfit else None
-                            cursor.execute(
-                                insert_prompt_sql,
-                                (
-                                    story_id,
-                                    int(frame['Frame Order']),
-                                    frame['Filename Slug'].strip(),
-                                    frame['Generic Pose Prompt'].strip(),
-                                    frame['Keyframe Image Prompt'].strip(),
-                                    frame['Enriched FLUX Environment Rationale'].strip(),
-                                    frame['Enriched FLUX Generic Pose Prompt'].strip(),
-                                    frame['Enriched FLUX Keyframe Image Prompt'].strip(),
-                                    frame['Audited Prompt'].strip(),
-                                    outfit_val
-                                )
-                            )
-                            # Extract the newly generated ID from the prompt table to link the video
-                            keyframe_id = cast(Dict[str, Any], cursor.fetchone())['id']
+async def generate_controlnet_keyframe_replicate(
+        prompt: str,
+        control_image_url: str,
+        r2_lora_key: str,
+        output_filename: str
+):
+    """
+    Executes a FLUX generation using a ControlNet to lock the pose,
+    while simultaneously injecting the Milo LoRA to paint the identity.
+    """
+    uploader = R2Uploader()
 
-                            # Only insert into story_videos if a video prompt actually exists in the CSV
-                            video_prompt = frame.get('Video Motion Prompt', '').strip()
-                            if video_prompt:
-                                cursor.execute(insert_video_sql, (keyframe_id, video_prompt))
+    # 1. Generate secure signed URL for your LoRA
+    secure_lora_url = uploader.s3_client.generate_presigned_url(
+        ClientMethod='get_object',
+        Params={'Bucket': uploader.bucket_name, 'Key': r2_lora_key},
+        ExpiresIn=3600
+    )
 
-                        print(f"  ✅ Inserted {len(data['frames'])} frames mapped to Story ID: {story_id}")
-                        # Safely extract the description, falling back to an empty string if None
-                        desc = data.get('description')
+    print(f"🚀 Firing ControlNet + LoRA pipeline for {output_filename}...")
 
-                        # Build a clean suffix only if the description exists
-                        desc_text = f" - {desc}" if desc else ""
+    try:
+        # 2. Use a FLUX Depth ControlNet endpoint that accepts custom LoRAs.
+        # Note: Endpoints on Replicate evolve rapidly. This targets a robust FLUX ControlNet implementation.
+        output = await asyncio.to_thread(
+            replicate.run,
+            "lucataco/flux-dev-controlnet:1b5c4644a4966c4c017ce8317e1cbcc073c66f443b8118d04dd238383e20bfd4",
+            input={
+                "prompt": prompt,
+                "control_image": control_image_url,
+                "control_type": "depth",  # 'depth' maps 3D volume. Use 'canny' for sketches.
+                "control_strength": 0.85,  # How strictly it obeys the dummy image's pose
+                "hf_lora": secure_lora_url,  # Inject Milo's identity
+                "lora_scale": 0.95,  # High scale because the ControlNet is handling the pose
+                "output_format": "png",
+                "aspect_ratio": "16:9"
+            }
+        )
 
-                        # Use single quotes for dictionary keys inside a double-quoted f-string
-                        print(f"🎉 Inserted video prompt for `{data['story_name']}`{desc_text} to Story ID: {story_id}\n")
-        print("\n🎉 CSV Ingestion Complete! Data is safely committed.")
+        # 3. Handle the output
+        image_url = output[0] if isinstance(output, list) else output
+        if not image_url:
+            raise ValueError("No image URL returned from API.")
 
-    except psycopg.Error as ex:
-        # Psycopg 3 context managers automatically roll back and close connections on failure
-        print(f"\n❌ PostgreSQL Transaction Failed & Rolled Back: {ex}")
+        print(f"✅ Generation Successful! URL: {image_url}")
+
+        # (Your standard requests.get and R2 upload logic goes here...)
+
+        return image_url
+
+    except Exception as e:
+        print(f"❌ Pipeline Failed: {e}")
+        return None
+
 
 ################################################## Without ControlNet ###########################################################
 
@@ -410,6 +404,8 @@ async def generate_and_upload_fal_flux_controlnet_keyframe(
             """, (job_id,))
             await conn.commit()
 
+################################################### Google Leonardo Cloud API ####################################################
+
 async def generate_and_upload_leonardo_keyframes(job_id: int,
         final_prompt: str,
         base_image_id: str,
@@ -543,7 +539,15 @@ async def generate_and_upload_leonardo_keyframes(job_id: int,
             """, (job_id,))
             await conn.commit()
 
-async def process_pending_image_queue(character: str, routine_category: str, db_uri: str, secure_lora_url: str,  with_controlnet: bool = True, api_source: str = "fal.ai"):
+################################################### Process Pending Keyframes from Story CSV #####################################
+async def process_pending_image_queue(
+        character: str,
+        routine_category: str,
+        db_uri: str,
+        secure_lora_url: str,
+        with_controlnet: bool = True,
+        api_source: str = "fal.ai"
+):
     """
     Stateless worker that polls the database for ANY pending image jobs,
     assembles their dynamic prompts, and fires them concurrently.
@@ -660,7 +664,7 @@ async def process_pending_image_queue(character: str, routine_category: str, db_
             await asyncio.gather(*tasks)
             print("\n✅ Queue processing complete.")
 
-##########################################################################################################################################
+##################################################################################################################################
 # Force Windows to use the standard Selector event loop required by psycopg3
 # The older Windows select() system call is mathematically hard-capped at 512 concurrent sockets,
 # meaning your application will instantly crash the moment your traffic scales beyond that limit.
@@ -673,13 +677,12 @@ if __name__ == "__main__":
     DB_URI = CommonDBUtils().get_db_uri()
 
     story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts.csv"
-    ingest_story_csv_to_postgres(str(story_csv_path), DB_URI)
 
     target_routine: str = "Morning"
-    #target_character: str = "Milo"
-    #r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
+    target_character: str = "Milo"
+    r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
 
-    #print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
-    #secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
+    print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
+    secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
 
-    #asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI, secured_lora_url,False, "leonardo.ai"))
+    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI, secured_lora_url,False, "leonardo.ai"))
