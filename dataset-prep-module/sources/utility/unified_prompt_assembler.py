@@ -1,6 +1,5 @@
+import re
 from typing import Optional, Dict, Any
-
-from story.gemini_prompt_audit_and_enricher import PromptAuditor
 
 
 class PromptAssembler:
@@ -8,9 +7,46 @@ class PromptAssembler:
     Stitches style constraints, character descriptors, wardrobe properties,
     and narrative base prompts dynamically.
     """
+    @staticmethod
+    def remove_trigger_word(raw_prompt: str, trigger_word: str) -> str:
+        """
+        Leonardo.ai does not need trigger word
+        """
+        clean_trigger = trigger_word.strip()
+        escaped_trigger = re.escape(clean_trigger)
+
+        # 1. Remove all existing whole-word occurrences of the trigger word from the body
+        # \b ensures we only match the exact token, not a partial string match
+        cleaned_body = re.sub(rf"\b{escaped_trigger}\b", "", raw_prompt, flags=re.IGNORECASE)
+
+        return f"{cleaned_body}"
+
+    @staticmethod
+    def force_trigger_to_front(raw_prompt: str, trigger_word: str) -> str:
+        """
+        Surgically cuts any accidental internal instances of the trigger word
+        from a raw prompt string and prepends it strictly to index position zero.
+        """
+        if not raw_prompt or not trigger_word:
+            return raw_prompt
+
+        clean_trigger = trigger_word.strip()
+        escaped_trigger = re.escape(clean_trigger)
+
+        # 1. Remove all existing whole-word occurrences of the trigger word from the body
+        # \b ensures we only match the exact token, not a partial string match
+        cleaned_body = re.sub(rf"\b{escaped_trigger}\b", "", raw_prompt, flags=re.IGNORECASE)
+
+        # 2. Clean up any resulting punctuation orphans (e.g., leading commas or double spaces)
+        cleaned_body = re.sub(r"^[,.\s]+|[,.\s]+$", "", cleaned_body)
+        cleaned_body = re.sub(r"\s+", " ", cleaned_body)
+
+        # 3. Force the clean trigger word to absolute index position zero
+        return f"{clean_trigger}, {cleaned_body}"
 
     @staticmethod
     def compile_keyframe_prompt(
+            api_name: str,
             keyframe_info: Dict[str, Any],
             character_info: Dict[str, Any],
             grammer: Dict[str, Any],
@@ -26,7 +62,7 @@ class PromptAssembler:
         # 2. Contextual Wardrobe Logic
         active_outfit = character_info.get('default_outfit', '')
 
-        if keyframe_info['outfit_override']:
+        if keyframe_info['outfit_override'] is not None:
             # Check if the override is a mapped semantic context (e.g., 'sleepwear')
             if character_info['resolved_wardrobe'] is not None:
                 active_outfit = character_info['resolved_wardrobe']
@@ -42,7 +78,7 @@ class PromptAssembler:
 
         # 4. Safe Template Injection
         try:
-            keyframe_prompt = keyframe_info['enriched_flux_keyframe_image_prompt'].format(
+            keyframe_prompt = keyframe_info['audited_prompt'].format(
                 character_description=char_desc,
                 active_outfit=active_outfit,
                 base_noun=base_noun,
@@ -54,7 +90,10 @@ class PromptAssembler:
             print(
                 f"⚠️ Formatting Warning: Unmapped placeholder {e} in prompt. Falling back to explicit string replacement.")
             # Defensive fallback in case the database prompt uses slightly malformed brackets
-            keyframe_prompt =  keyframe_info['enriched_flux_environment_rationale'] + keyframe_info['audited_prompt'].replace("{character_description}", char_desc) \
+            keyframe_prompt = ""
+            if api_name == "fal.ai":
+                keyframe_prompt =  keyframe_info['enriched_flux_environment_rationale']
+            keyframe_prompt =  keyframe_prompt + keyframe_info['audited_prompt'].replace("{character_description}", char_desc) \
                 .replace("{active_outfit}", active_outfit) \
                 .replace("{base_noun}", base_noun) \
                 .replace("{pronoun_subject}", p_sub) \
@@ -66,8 +105,12 @@ class PromptAssembler:
             final_positive = f"{app_style_info['style_prefix']} {keyframe_prompt} {app_style_info['style_suffix']}".strip()
         else:
             final_positive = keyframe_prompt
-        # Clean up any accidental double spaces created by empty prefixes/suffixes
-        final_positive = PromptAuditor.force_trigger_to_front(final_positive, character_info.get('trigger_word', ''))
+
+        if api_name == "fal.ai" :
+            # Clean up any accidental double spaces created by empty prefixes/suffixes
+            final_positive = PromptAssembler.force_trigger_to_front(final_positive, character_info.get('trigger_word', ''))
+        else:
+            PromptAssembler.remove_trigger_word(final_positive, character_info.get('trigger_word', ''))
         return " ".join(final_positive.split())
 
     @staticmethod

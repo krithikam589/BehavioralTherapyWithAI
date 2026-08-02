@@ -67,7 +67,7 @@ async def generate_structural_dummy_replicate(
         response = await asyncio.to_thread(requests.get, image_url)
         response.raise_for_status()
 
-        output_dir = Path("temp_poses")
+        output_dir = Path("../temp_poses")
         output_dir.mkdir(exist_ok=True)
         local_filepath = output_dir / f"{filename}.png"
 
@@ -206,7 +206,7 @@ async def generate_and_upload_fal_flux_keyframe(
         image_url = images[0]["url"]
         print(f"✅ [JOB {job_id}] Generation Successful! Fetching from Fal...")
 
-        output_dir = Path("temp_story_frames")
+        output_dir = Path("../temp_story_frames")
         output_dir.mkdir(exist_ok=True)
         local_filepath = output_dir / f"{filename}.png"
 
@@ -303,7 +303,7 @@ async def generate_and_upload_fal_flux_controlnet_keyframe(
         generic_pose_url = generic_pose_images[0]["url"]
         print(f"🔗 [JOB {job_id}] Generic pose secured: {generic_pose_url[:50]}...")
 
-        output_dir = Path("temp_poses")
+        output_dir = Path("../temp_poses")
         output_dir.mkdir(exist_ok=True)
         local_filepath = output_dir / f"{filename}.png"
 
@@ -567,7 +567,8 @@ async def process_pending_image_queue(
                         'filename_slug', k.filename_slug,
                         'enriched_flux_environment_rationale', k.enriched_flux_environment_rationale,
                         'enriched_flux_generic_pose_prompt', k.enriched_flux_generic_pose_prompt,
-                        'enriched_flux_keyframe_image_prompt', k.enriched_flux_keyframe_image_prompt, 
+                        'enriched_flux_keyframe_image_prompt', k.enriched_flux_keyframe_image_prompt,
+                        'audited_prompt', k.audited_prompt, 
                         'outfit_override', k.outfit_override, 
                         'story_name', s.story_name,
                         'routine_category', s.routine_category) AS keyframe_info,
@@ -593,6 +594,7 @@ async def process_pending_image_queue(
                 WHERE LOWER(c.character_name) = %s 
                   AND LOWER(s.routine_category) = %s 
                   AND js.status_name = 'pending'
+                  AND k.audited = true
             """, (character.lower(), routine_category.lower()))
             pending_jobs = await cursor.fetchall()
 
@@ -621,7 +623,6 @@ async def process_pending_image_queue(
 
             async def throttled_job(job_in_hand):
                 async with semaphore:
-                    final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt(job_in_hand['keyframe_info'], job_in_hand['character_info'], job_in_hand['grammer'], app_style_info)
                     final_generic_pose_prompt = PromptAssembler.compile_generic_pose_prompt(job_in_hand['keyframe_info'], app_style_info)
                     # We strip negative prompts here because FLUX models do not support them.
                     keyframe_info = job_in_hand['keyframe_info']
@@ -629,6 +630,11 @@ async def process_pending_image_queue(
                     filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}"
 
                     if api_source == "leonardo.ai":
+                        final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("leonardo.ai",
+                                                                                        job_in_hand['keyframe_info'],
+                                                                                        job_in_hand['character_info'],
+                                                                                        job_in_hand['grammer'],
+                                                                                        app_style_info)
                         r2_folder = f"stories/leonardo/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
                         await generate_and_upload_leonardo_keyframes(
                             job_id=keyframe_info['id'],
@@ -639,6 +645,11 @@ async def process_pending_image_queue(
                             conn=conn
                         )
                     else:
+                        final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("fal.ai",
+                                                                                        job_in_hand['keyframe_info'],
+                                                                                        job_in_hand['character_info'],
+                                                                                        job_in_hand['grammer'],
+                                                                                        app_style_info)
                         r2_folder = f"stories/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
                         if with_controlnet:
                             await generate_and_upload_fal_flux_controlnet_keyframe(
@@ -676,13 +687,13 @@ if __name__ == "__main__":
 
     DB_URI = CommonDBUtils().get_db_uri()
 
-    story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts.csv"
+    story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts_v2.csv"
 
-    target_routine: str = "Morning"
+    target_routine: str = "Dental Hygiene"
     target_character: str = "Milo"
     r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
 
     print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
     secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
 
-    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI, secured_lora_url,False, "leonardo.ai"))
+    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai"))

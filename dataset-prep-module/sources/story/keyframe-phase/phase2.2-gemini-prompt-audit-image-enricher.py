@@ -1,18 +1,19 @@
 import csv
 import difflib
 import os
-import re
 from pathlib import Path
+from typing import List
 
 import pandas as pd
 from dotenv import load_dotenv
+from google import genai
 from google.ai.generativelanguage_v1 import GenerateContentResponse
 from google.genai import types
 from pydantic import BaseModel, Field
-from google import genai
 from sqlalchemy import create_engine
 
 from db.common_db_utils import CommonDBUtils
+from utility.unified_prompt_assembler import PromptAssembler
 
 load_dotenv()
 
@@ -27,28 +28,6 @@ class PromptAudit(BaseModel):
     corrected_prompt: str = Field(description="The rewritten prompt with explicit binding constraints applied, preserving the original intent.")
 
 class PromptAuditor:
-    @staticmethod
-    def force_trigger_to_front(raw_prompt: str, trigger_word: str) -> str:
-        """
-        Surgically cuts any accidental internal instances of the trigger word
-        from a raw prompt string and prepends it strictly to index position zero.
-        """
-        if not raw_prompt or not trigger_word:
-            return raw_prompt
-
-        clean_trigger = trigger_word.strip()
-        escaped_trigger = re.escape(clean_trigger)
-
-        # 1. Remove all existing whole-word occurrences of the trigger word from the body
-        # \b ensures we only match the exact token, not a partial string match
-        cleaned_body = re.sub(rf"\b{escaped_trigger}\b", "", raw_prompt, flags=re.IGNORECASE)
-
-        # 2. Clean up any resulting punctuation orphans (e.g., leading commas or double spaces)
-        cleaned_body = re.sub(r"^[,.\s]+|[,.\s]+$", "", cleaned_body)
-        cleaned_body = re.sub(r"\s+", " ", cleaned_body)
-
-        # 3. Force the clean trigger word to absolute index position zero
-        return f"{clean_trigger}, {cleaned_body}"
 
     @staticmethod
     def audit_and_fix_prompt(raw_action: str, client: genai.Client) -> GenerateContentResponse:
@@ -102,7 +81,7 @@ class PromptAuditor:
 
         # Ensure the new column exists in the fieldnames list
         target_column = "Audited Prompt"
-        if target_column not in fieldnames:
+        if target_column not in fieldnames and isinstance(fieldnames, List):
             fieldnames.append(target_column)
 
         print(f"🔍 Auditing {len(rows)} prompts for semantic and spatial ambiguity...\n")
@@ -125,9 +104,9 @@ class PromptAuditor:
                 # Send prompt to Gemini in Auditor Mode with structured Pydantic schema
                 response: GenerateContentResponse = PromptAuditor.audit_and_fix_prompt(raw_prompt, client)
                 if response.text is not None:
-                    PromptAuditor.force_trigger_to_front(response.text, trigger_word)
+                    PromptAssembler.force_trigger_to_front(response.text, trigger_word)
                 else:
-                    PromptAuditor.force_trigger_to_front(raw_prompt, trigger_word)
+                    PromptAssembler.force_trigger_to_front(raw_prompt, trigger_word)
 
                 # Parse structured response
                 import json
