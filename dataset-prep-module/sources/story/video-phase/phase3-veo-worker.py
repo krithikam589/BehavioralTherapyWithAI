@@ -1,50 +1,65 @@
-import os
 import asyncio
-import json
 import base64
-import requests
-import psycopg
-from psycopg.rows import dict_row
-from dotenv import load_dotenv
+import os
 
 # Google Cloud Auth dependencies
 import google.auth
 import google.auth.transport.requests
+import psycopg
+import requests
+from dotenv import load_dotenv
+from psycopg.rows import dict_row
 
-from r2_uploader import R2Uploader
+from db.common_db_utils import CommonDBUtils
+from storage.r2_uploader import R2Uploader
 
 load_dotenv()
 
-DB_URI = os.getenv("DATABASE_URL")
-GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID")
-GCP_LOCATION = os.getenv("GCP_LOCATION", "us-central1")  # Veo is typically restricted to specific regions
+
 
 # Vertex AI Veo Image-to-Video Endpoint
 VEO_MODEL = "veo-2.0-generate"
 
-
-async def process_ready_videos_veo():
+async def process_ready_videos_veo(db_uri: str):
     """
     Phase 3: Fetches 'image_ready' rows from R2, encodes them for Google Cloud,
     authenticates via IAM, queues Veo generation, polls the LRO, and uploads the MP4 back to R2.
     """
+
+    # Verify environment variable presence
+    credentials_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+    project_id = os.getenv("GCP_PROJECT_ID")
+    location = os.getenv("GCP_LOCATION", "us-central1")
+
+    print(f"🔑 Keyfile Path: {credentials_path}")
+    print(f"🆔 Project ID: {project_id}")
+
+    try:
+        # Explicitly initialize Vertex AI SDK
+        aiplatform.init(project=project_id, location=location)
+        credentials, default_project = default()
+        print("✅ Successfully authenticated Service Account with Vertex AI!")
+        print(f"   Service Account Email: {credentials.service_account_email}")
+    except Exception as e:
+        print(f"❌ Authentication Failed: {e}")
+
     if not GCP_PROJECT_ID:
         raise ValueError("❌ Missing GCP_PROJECT_ID. Veo requires a Google Cloud Project.")
 
     uploader = R2Uploader()
     semaphore = asyncio.Semaphore(1)
 
-    async def generate_veo_motion(job, conn):
+    async def generate_veo_motion(job, connection):
         async with semaphore:
             print(f"\n🎬 Starting Veo extrapolation for: {job['filename_slug']}")
 
-            video_prompt = f"{job['video_motion_prompt']}. Keep the 2D vector illustration style perfectly consistent. No 3D rendering."
+            video_prompt = f"{job['motion_prompt']}. Keep the 2D vector illustration style perfectly consistent. No 3D rendering."
 
             try:
                 # 1. Download image from R2 and Base64 encode it
                 # (Vertex AI prefers Base64 or native Google Cloud Storage (gs://) URIs, not R2 URLs)
                 print(f"📥 Fetching anchor frame from R2...")
-                img_response = await asyncio.to_thread(requests.get, job['r2_image_url'])
+                img_response = await asyncio.to_thread(requests.get, job['r2_leonardo_keyframe_image_url'])
                 img_response.raise_for_status()
                 encoded_image = base64.b64encode(img_response.content).decode('utf-8')
 
@@ -132,34 +147,35 @@ async def process_ready_videos_veo():
                 print(f"☁️ Uploading Veo MP4 to R2...")
                 r2_folder = f"stories/videos"
                 await asyncio.to_thread(uploader.upload_image, temp_path, r2_folder)
-                final_r2_url = f"https://your-public-r2-domain.com/{r2_folder}/{temp_path}"
+                r2_domain = uploader.get_r2_domain()
+                final_r2_url = f"{r2_domain}/{r2_folder}/{temp_path}"
 
                 # 8. Advance State Machine
-                async with conn.cursor() as cursor:
+                async with connection.cursor() as cursor:
                     await cursor.execute("""
                         UPDATE story_prompts 
-                        SET status = 'video_ready', r2_video_url = %s 
+                        SET status = 'video_ready', r2_veo_video_url = %s 
                         WHERE id = %s
                     """, (final_r2_url, job['id']))
-                    await conn.commit()
+                    await connection.commit()
 
                 os.remove(temp_path)
                 print(f"✅ Video sequence complete! State updated to 'video_ready' for {job['filename_slug']}")
 
             except Exception as e:
                 print(f"❌ Veo extraction failed for {job['filename_slug']}: {e}")
-                async with conn.cursor() as cursor:
+                async with connection.cursor() as cursor:
                     await cursor.execute("UPDATE story_prompts SET status = 'failed' WHERE id = %s", (job['id'],))
-                    await conn.commit()
+                    await connection.commit()
 
-    async with await psycopg.AsyncConnection.connect(DB_URI, row_factory=dict_row) as conn:
-        async with conn.cursor() as cursor:
-            await cursor.execute("""
-                SELECT id, filename_slug, r2_image_url, video_motion_prompt
-                FROM story_prompts
+    async with await psycopg.AsyncConnection.connect(db_uri, row_factory=dict_row) as conn:
+        async with conn.cursor() as cursr:
+            await cursr.execute("""
+                SELECT id, filename_slug, r2_leonardo_keyframe_image_url, motion_prompt
+                FROM claro3l.videos
                 WHERE status = 'image_ready'
             """)
-            ready_jobs = await cursor.fetchall()
+            ready_jobs = await cursr.fetchall()
 
             if not ready_jobs:
                 print("📭 No images pending video generation.")
@@ -167,14 +183,17 @@ async def process_ready_videos_veo():
 
             print(f"🚀 Found {len(ready_jobs)} images ready for Veo motion. Firing sequence...")
 
-            tasks = [generate_veo_motion(job, conn) for job in ready_jobs]
+            tasks = [generate_veo_motion(job, conn) for job in ready_jobs[:1]]
             await asyncio.gather(*tasks)
 
 
 if __name__ == "__main__":
+    GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID")
+    GCP_LOCATION = os.getenv("GCP_LOCATION", "us-central1")  # Veo is typically restricted to specific regions
+    DB_URI = CommonDBUtils().get_db_uri()
     # Ensure you have set GOOGLE_APPLICATION_CREDENTIALS=/path/to/your/service-account.json in your environment
     if not os.getenv("GOOGLE_APPLICATION_CREDENTIALS"):
         print("❌ Missing GOOGLE_APPLICATION_CREDENTIALS. You must authenticate with GCP.")
         exit(1)
 
-    asyncio.run(process_ready_videos_veo())
+    asyncio.run(process_ready_videos_veo(DB_URI))

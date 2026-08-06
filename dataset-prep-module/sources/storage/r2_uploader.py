@@ -203,7 +203,7 @@ class R2Uploader:
 
         print(f"✅ Batch upload complete. Successfully uploaded {len(uploaded_keys)} files to '{bucket_prefix}/'.")
         return uploaded_keys
-    # %%
+
     def upload_lora(self, local_file_path: str, custom_name: str = '') -> str:
         """
         Uploads a trained .safetensors LoRA file to R2.
@@ -240,7 +240,36 @@ class R2Uploader:
         except Exception as e:
             print(f"❌ R2 LoRA Upload Failed: {e}")
             return ""
-# %%
+
+    def generate_presigned_image_url(self, image_url_or_key: str, expiration_seconds: int = 3600) -> str:
+        """
+        Extracts the object key and generates an authenticated, temporary GET URL
+        so third-party APIs can download private R2 assets without throwing 400 errors.
+        """
+        # If already a full http link, strip domain structure to extract the raw key
+        if "cloudflarestorage.com" in image_url_or_key or "http" in image_url_or_key:
+            # Extract everything after the bucket name or domain
+            parts = image_url_or_key.split("/")
+            if self.bucket_name in parts and self.bucket_name is not None:
+                bucket_idx = parts.index(self.bucket_name)
+                object_key = "/".join(parts[bucket_idx + 1:])
+            else:
+                object_key = "/".join(parts[3:]) # Fallback path extraction
+        else:
+            object_key = image_url_or_key.lstrip("/")
+
+        # Strip query parameters if present
+        object_key = object_key.split("?")[0]
+
+        return self.s3_client.generate_presigned_url(
+            ClientMethod='get_object',
+            Params={
+                'Bucket': self.bucket_name,
+                'Key': object_key
+            },
+            ExpiresIn=expiration_seconds
+        )
+
 if __name__ == "__main__":
     # To run this standalone, ensure your .env file is configured.
     uploader = R2Uploader()
@@ -257,6 +286,6 @@ if __name__ == "__main__":
 
     # Folder Upload of the trainind dataset of images
     #MODULE_BASE_DIR = Path(os.getcwd()).resolve().parent
-    #uploader.upload_folder(str(MODULE_BASE_DIR)+'/images/output/milo-images')
-    #uploader.upload_folder(str(MODULE_BASE_DIR)+'/images/output/ivy-images')
-# %%
+    #uploader.upload_folder(str(MODULE_BASE_DIR) + '/images/output/milo-images')
+    #uploader.upload_folder(str(MODULE_BASE_DIR) + '/images/output/ivy-images')
+

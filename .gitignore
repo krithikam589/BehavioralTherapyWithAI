@@ -6,3 +6,4 @@
 /.idea
 /dataset-prep-module/sources/training/temp_lora_output/
 /dataset-prep-module/sources/db/temp_story_frames/
+/secret/

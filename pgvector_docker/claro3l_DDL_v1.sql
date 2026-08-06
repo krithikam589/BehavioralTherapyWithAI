@@ -162,7 +162,8 @@ CREATE TABLE IF NOT EXISTS claro3l.videos (
     id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     keyframe_id INTEGER NOT NULL,  -- Removed UNIQUE to make it 1:Many
     motion_prompt TEXT NOT NULL,
-    r2_flux_video_url TEXT DEFAULT NULL,
+    r2_minimax_video_url TEXT DEFAULT NULL,
+    r2_veo_video_url TEXT DEFAULT NULL,
     status_id INTEGER NOT NULL DEFAULT 1, -- Automatically defaults every new row to 'pending'
     FOREIGN KEY(status_id) REFERENCES claro3l.job_statuses(id) ON DELETE RESTRICT,
     FOREIGN KEY(keyframe_id) REFERENCES claro3l.keyframes(id) ON DELETE CASCADE

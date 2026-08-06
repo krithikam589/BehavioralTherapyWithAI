@@ -6,7 +6,7 @@ import psycopg
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
 
-from r2_uploader import R2Uploader
+from storage.r2_uploader import R2Uploader
 
 load_dotenv()
 

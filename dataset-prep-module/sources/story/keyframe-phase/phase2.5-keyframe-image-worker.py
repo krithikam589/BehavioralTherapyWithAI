@@ -696,4 +696,5 @@ if __name__ == "__main__":
     print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
     secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
 
-    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai"))
+    #asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai"))
+    asyncio.run(process_pending_image_queue(target_character, target_routine, DB_URI, secured_lora_url, True, "fal.ai"))

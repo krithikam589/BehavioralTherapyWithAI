@@ -7,7 +7,37 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 from collections import Counter
 from difflib import SequenceMatcher
+from urllib.parse import urlparse
 
+
+def get_project_root(landmark: str = ".env") -> Path:
+    """
+    Traverses upward from the current file location until it finds
+    the project root marked by a landmark file/folder.
+    """
+    current_path = Path(__file__).resolve().parent
+    for parent in [current_path] + list(current_path.parents):
+        if (parent / landmark).exists():
+            return parent
+    # Fallback to current file's parent if no landmark is found
+    return current_path
+
+
+def extract_filename(raw_image_ref: str) -> str:
+    """
+    Extracts a clean filename from a raw image reference string,
+    stripping out S3/R2 domain structures, query parameters, and URL fragments.
+    """
+    if not raw_image_ref:
+        return ""
+
+    # 1. Parse URL to strip query parameters (?X-Amz=...) and fragments (#...)
+    parsed_path = urlparse(raw_image_ref).path
+
+    # 2. Use pathlib to cleanly extract the file name from the path
+    filename = Path(parsed_path).name
+
+    return filename
 
 def format_filename(category: str, action_name: str) -> str:
     """
