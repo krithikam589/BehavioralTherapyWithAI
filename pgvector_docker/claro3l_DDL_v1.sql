@@ -127,13 +127,15 @@ CREATE TABLE IF NOT EXISTS claro3l.keyframes (
     enriched_flux_environment_rationale TEXT DEFAULT NULL,
     enriched_flux_generic_pose_prompt TEXT NOT NULL,
     enriched_flux_keyframe_image_prompt TEXT NOT NULL,
-    audited_prompt TEXT NOT NULL,
+    audited_image_a_prompt TEXT NOT NULL,
+    audited_image_b_prompt TEXT,
     audited BOOL DEFAULT FALSE,
     outfit_override TEXT DEFAULT NULL,
     status_id INTEGER NOT NULL DEFAULT 1,
     r2_fal_flux_generic_image_url TEXT DEFAULT NULL,
     r2_fal_flux_keyframe_image_url TEXT DEFAULT NULL,
-    r2_leonardo_keyframe_image_url TEXT DEFAULT NULL,
+    r2_leonardo_keyframe_image_a_url TEXT DEFAULT NULL,
+    r2_leonardo_keyframe_image_b_url TEXT DEFAULT NULL,
     FOREIGN KEY(story_id) REFERENCES claro3l.stories(id) ON DELETE CASCADE,
     FOREIGN KEY(status_id) REFERENCES claro3l.job_statuses(id) ON DELETE RESTRICT,
     UNIQUE (story_id, frame_order, filename_slug, flux_keyframe_image_prompt)
@@ -163,7 +165,7 @@ CREATE TABLE IF NOT EXISTS claro3l.videos (
     keyframe_id INTEGER NOT NULL,  -- Removed UNIQUE to make it 1:Many
     motion_prompt TEXT NOT NULL,
     r2_minimax_video_url TEXT DEFAULT NULL,
-    r2_veo_video_url TEXT DEFAULT NULL,
+    r2_leonardo_video_url TEXT DEFAULT NULL,
     status_id INTEGER NOT NULL DEFAULT 1, -- Automatically defaults every new row to 'pending'
     FOREIGN KEY(status_id) REFERENCES claro3l.job_statuses(id) ON DELETE RESTRICT,
     FOREIGN KEY(keyframe_id) REFERENCES claro3l.keyframes(id) ON DELETE CASCADE

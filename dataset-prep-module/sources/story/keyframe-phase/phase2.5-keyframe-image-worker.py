@@ -4,7 +4,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import cast, Dict
+from typing import cast, Dict, LiteralString
 
 import fal_client
 import psycopg
@@ -160,7 +160,7 @@ async def generate_and_upload_fal_flux_keyframe(
         final_prompt: str,
         secure_lora_url: str,
         filename: str,
-        r2_folder: str,
+        r2_folder: str, # TODO: adding prompt_stage
         conn: psycopg.AsyncConnection
 ):
     """
@@ -272,7 +272,7 @@ async def generate_and_upload_fal_flux_controlnet_keyframe(
         final_prompt: str,
         lora_url: str,
         filename: str,
-        r2_folder: str,
+        r2_folder: str, # TODO: adding prompt_stage
         conn
 ):
     """
@@ -411,6 +411,7 @@ async def generate_and_upload_leonardo_keyframes(job_id: int,
         base_image_id: str,
         filename: str,
         r2_folder: str,
+        prompt_stage: str,
         conn: psycopg.AsyncConnection
 ):
     """
@@ -511,14 +512,23 @@ async def generate_and_upload_leonardo_keyframes(job_id: int,
         r2_domain = r2_uploader.get_r2_domain()
         final_r2_keyframe_url = f"{r2_domain}/{r2_folder}/{temp_filename}"
 
+        if prompt_stage == "start":
+            query_string:LiteralString = """
+                                    UPDATE claro3l.keyframes 
+                                    SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'image_ready'), 
+                                        r2_leonardo_keyframe_image_a_url  = %s 
+                                    WHERE id = %s
+                                """
+        else:
+            query_string: LiteralString = """
+                                    UPDATE claro3l.keyframes 
+                                    SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'image_ready'), 
+                                        r2_leonardo_keyframe_image_b_url  = %s 
+                                    WHERE id = %s
+                                """
         # 6. Update Database State
         async with conn.cursor() as cursor:
-            await cursor.execute("""
-                        UPDATE claro3l.keyframes 
-                        SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'image_ready'), 
-                            r2_leonardo_keyframe_image_url = %s 
-                        WHERE id = %s
-                    """, (final_r2_keyframe_url, job_id))
+            await cursor.execute(query_string, (final_r2_keyframe_url, job_id))
             await conn.commit()
         # Clean up local temporary file
         if os.path.exists(temp_filename):
@@ -546,7 +556,8 @@ async def process_pending_image_queue(
         db_uri: str,
         secure_lora_url: str,
         with_controlnet: bool = True,
-        api_source: str = "fal.ai"
+        api_source: str = "fal.ai",
+        prompt_stage: str = "both"
 ):
     """
     Stateless worker that polls the database for ANY pending image jobs,
@@ -568,7 +579,8 @@ async def process_pending_image_queue(
                         'enriched_flux_environment_rationale', k.enriched_flux_environment_rationale,
                         'enriched_flux_generic_pose_prompt', k.enriched_flux_generic_pose_prompt,
                         'enriched_flux_keyframe_image_prompt', k.enriched_flux_keyframe_image_prompt,
-                        'audited_prompt', k.audited_prompt, 
+                        'audited_image_a_prompt', k.audited_image_a_prompt,
+                        'audited_image_b_prompt', k.audited_image_b_prompt,
                         'outfit_override', k.outfit_override, 
                         'story_name', s.story_name,
                         'routine_category', s.routine_category) AS keyframe_info,
@@ -627,51 +639,102 @@ async def process_pending_image_queue(
                     # We strip negative prompts here because FLUX models do not support them.
                     keyframe_info = job_in_hand['keyframe_info']
                     character_info = job_in_hand['character_info']
-                    filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}"
 
                     if api_source == "leonardo.ai":
-                        final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("leonardo.ai",
-                                                                                        job_in_hand['keyframe_info'],
-                                                                                        job_in_hand['character_info'],
-                                                                                        job_in_hand['grammer'],
-                                                                                        app_style_info)
-                        r2_folder = f"stories/leonardo/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
-                        await generate_and_upload_leonardo_keyframes(
-                            job_id=keyframe_info['id'],
-                            final_prompt=final_keyframe_prompt,
-                            base_image_id=character_info['init_image_id'],
-                            filename=filename,
-                            r2_folder=r2_folder,
-                            conn=conn
-                        )
-                    else:
-                        final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("fal.ai",
-                                                                                        job_in_hand['keyframe_info'],
-                                                                                        job_in_hand['character_info'],
-                                                                                        job_in_hand['grammer'],
-                                                                                        app_style_info)
-                        r2_folder = f"stories/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
-                        if with_controlnet:
-                            await generate_and_upload_fal_flux_controlnet_keyframe(
-                                job_id=keyframe_info['id'],
-                                generic_pose_prompt=final_generic_pose_prompt,
-                                final_prompt=final_keyframe_prompt,
-                                lora_url=secure_lora_url,
-                                filename=filename,
-                                r2_folder=r2_folder,
-                                conn=conn
-                            )
-                        else:
-                            await generate_and_upload_fal_flux_keyframe(
+                        if prompt_stage.__contains__("start"):
+                            filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}_start"
+                            final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("leonardo.ai",
+                                                                                            job_in_hand['keyframe_info'],
+                                                                                            job_in_hand['character_info'],
+                                                                                            job_in_hand['grammer'],
+                                                                                            "start",
+                                                                                            app_style_info)
+                            r2_folder = f"stories/leonardo/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
+                            await generate_and_upload_leonardo_keyframes(
                                 job_id=keyframe_info['id'],
                                 final_prompt=final_keyframe_prompt,
-                                secure_lora_url=secure_lora_url,
+                                base_image_id=character_info['init_image_id'],
                                 filename=filename,
                                 r2_folder=r2_folder,
+                                prompt_stage=prompt_stage,
                                 conn=conn
                             )
 
-            tasks = [throttled_job(job) for job in pending_jobs]
+                        if prompt_stage.__contains__("end"):
+                            filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}_end"
+                            final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("leonardo.ai",
+                                                                                            job_in_hand['keyframe_info'],
+                                                                                            job_in_hand['character_info'],
+                                                                                            job_in_hand['grammer'],
+                                                                                            "end",
+                                                                                            app_style_info)
+                            r2_folder = f"stories/leonardo/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
+                            await generate_and_upload_leonardo_keyframes(
+                                job_id=keyframe_info['id'],
+                                final_prompt=final_keyframe_prompt,
+                                base_image_id=character_info['init_image_id'],
+                                filename=filename,
+                                r2_folder=r2_folder,
+                                prompt_stage=prompt_stage,
+                                conn=conn
+                            )
+                    else:
+                        r2_folder = f"stories/{keyframe_info['routine_category'].lower().replace(' ', '-')}/{keyframe_info['story_name'].lower().replace(' ', '-')}/{character_info['character_name'].lower()}"
+                        if prompt_stage.__contains__("start"):
+                            filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}_start"
+                            final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("fal.ai",
+                                                                                            job_in_hand['keyframe_info'],
+                                                                                            job_in_hand['character_info'],
+                                                                                            job_in_hand['grammer'],
+                                                                                            "start",
+                                                                                            app_style_info)
+                            if with_controlnet:
+                                await generate_and_upload_fal_flux_controlnet_keyframe(
+                                    job_id=keyframe_info['id'],
+                                    generic_pose_prompt=final_generic_pose_prompt,
+                                    final_prompt=final_keyframe_prompt,
+                                    lora_url=secure_lora_url,
+                                    filename=filename,
+                                    r2_folder=r2_folder,
+                                    conn=conn
+                                )
+                            else:
+                                await generate_and_upload_fal_flux_keyframe(
+                                    job_id=keyframe_info['id'],
+                                    final_prompt=final_keyframe_prompt,
+                                    secure_lora_url=secure_lora_url,
+                                    filename=filename,
+                                    r2_folder=r2_folder,
+                                    conn=conn
+                                )
+                        if prompt_stage.__contains__("end"):
+                            filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}_end"
+                            final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("fal.ai",
+                                                                                            job_in_hand['keyframe_info'],
+                                                                                            job_in_hand['character_info'],
+                                                                                            job_in_hand['grammer'],
+                                                                                            "end",
+                                                                                            app_style_info)
+                            if with_controlnet:
+                                await generate_and_upload_fal_flux_controlnet_keyframe(
+                                    job_id=keyframe_info['id'],
+                                    generic_pose_prompt=final_generic_pose_prompt,
+                                    final_prompt=final_keyframe_prompt,
+                                    lora_url=secure_lora_url,
+                                    filename=filename,
+                                    r2_folder=r2_folder,
+                                    conn=conn
+                                )
+                            else:
+                                await generate_and_upload_fal_flux_keyframe(
+                                    job_id=keyframe_info['id'],
+                                    final_prompt=final_keyframe_prompt,
+                                    secure_lora_url=secure_lora_url,
+                                    filename=filename,
+                                    r2_folder=r2_folder,
+                                    conn=conn
+                                )
+            tasks = [throttled_job(job) for job in pending_jobs[:1]]
             await asyncio.gather(*tasks)
             print("\n✅ Queue processing complete.")
 
@@ -687,14 +750,14 @@ if __name__ == "__main__":
 
     DB_URI = CommonDBUtils().get_db_uri()
 
-    story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts_v2.csv"
+    #story_csv_path: Path = current_dir.parent.parent / "csv" / "claro_therapeutic_enriched_story_prompts_v2.csv"
 
     target_routine: str = "Dental Hygiene"
     target_character: str = "Milo"
-    r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
+    #r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
 
-    print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
-    secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
+    #print(f"🔐 Generating secure URL for LoRA: {r2_lora_file_path}...")
+    #secured_lora_url = r2_uploader.get_presigned_lora_url(r2_lora_file_path)
 
-    #asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai"))
-    asyncio.run(process_pending_image_queue(target_character, target_routine, DB_URI, secured_lora_url, True, "fal.ai"))
+    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai", "end"))
+    #asyncio.run(process_pending_image_queue(target_character, target_routine, DB_URI, secured_lora_url, True, "fal.ai"))

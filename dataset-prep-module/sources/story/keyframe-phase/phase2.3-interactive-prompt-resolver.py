@@ -331,7 +331,7 @@ def add_new_keyframe():
                                                enriched_flux_keyframe_image_prompt,audited_prompt, outfit_override, audited)
                                                VALUES (:story_id, :frame_order, :filename_slug, :flux_generic_pose_prompt, :flux_keyframe_image_prompt,
                                                        :enriched_flux_environment_rationale, :enriched_flux_generic_pose_prompt,
-                                                       :enriched_flux_keyframe_image_prompt, :audited_prompt, :outfit_override, :audited)
+                                                       :enriched_flux_keyframe_image_prompt, :audited_image_a_prompt, :audited_image_b_prompt, :outfit_override, :audited)
                                         RETURNING id;
                 """),
             {
@@ -343,7 +343,8 @@ def add_new_keyframe():
                 "enriched_flux_environment_rationale":row['Enriched FLUX Environment Rationale'].strip(),
                 "enriched_flux_generic_pose_prompt":row['Enriched FLUX Generic Pose Prompt'].strip(),
                 "enriched_flux_keyframe_image_prompt":row['Enriched FLUX Keyframe Image Prompt'].strip(),
-                "audited_prompt":row['Audited Prompt'].strip(),
+                "audited_image_a_prompt":row['Audited Image A Prompt'].strip(),
+                "audited_image_b_prompt": row['Audited Image B Prompt'].strip(),
                 "outfit_override": outfit if pd.notna(outfit) and str(outfit).strip() != "" else None,
                 "audited": row['Audited']
             }

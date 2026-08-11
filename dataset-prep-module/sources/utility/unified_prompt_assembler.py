@@ -50,6 +50,7 @@ class PromptAssembler:
             keyframe_info: Dict[str, Any],
             character_info: Dict[str, Any],
             grammer: Dict[str, Any],
+            prompt_stage: str = "start",
             app_style_info: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
@@ -76,9 +77,12 @@ class PromptAssembler:
         p_obj = grammer.get('pronoun_object', 'them')
         p_pos = grammer.get('pronoun_possessive', 'their')
 
+        selected_prompt = keyframe_info['audited_image_a_prompt'] if prompt_stage.__contains__("start") else \
+        keyframe_info['audited_image_b_prompt']
+
         # 4. Safe Template Injection
         try:
-            keyframe_prompt = keyframe_info['audited_prompt'].format(
+            keyframe_prompt = selected_prompt.format(
                 character_description=char_desc,
                 active_outfit=active_outfit,
                 base_noun=base_noun,
@@ -93,7 +97,8 @@ class PromptAssembler:
             keyframe_prompt = ""
             if api_name == "fal.ai":
                 keyframe_prompt =  keyframe_info['enriched_flux_environment_rationale']
-            keyframe_prompt =  keyframe_prompt + keyframe_info['audited_prompt'].replace("{character_description}", char_desc) \
+
+            keyframe_prompt =  keyframe_prompt + selected_prompt.replace("{character_description}", char_desc) \
                 .replace("{active_outfit}", active_outfit) \
                 .replace("{base_noun}", base_noun) \
                 .replace("{pronoun_subject}", p_sub) \
