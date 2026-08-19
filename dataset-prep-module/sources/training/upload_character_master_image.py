@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 # Load API key from .env file
 load_dotenv()
 API_KEY = os.getenv("LEONARDO_API_KEY")
-IMAGE_PATH = "../../images/input/curated/heroine_girl_1_base.png"  # The clean asset you extracted earlier
+IMAGE_PATH = "../../images/input/curated/ivy_base.png"  # The clean asset you extracted earlier
 
 HEADERS = {
     "accept": "application/json",

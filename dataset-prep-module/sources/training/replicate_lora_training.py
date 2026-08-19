@@ -26,7 +26,7 @@ REPLICATE_USERNAME = os.getenv("REPLICATE_USERNAME")
 async def train_and_upload_tensor_to_r2(dataset_zip_url: str, trigger_word: str, model_container: str):
 
     destination_string = f"{REPLICATE_USERNAME}/{model_container}"
-
+    temp_tar = "downloaded_weights.tar"
     print(f"🚀 Initializing training on Replicate...")
     print(f"📦 Source Data: {dataset_zip_url[:50]}...")
     print(f"🎯 Destination: {destination_string}")
@@ -67,7 +67,6 @@ async def train_and_upload_tensor_to_r2(dataset_zip_url: str, trigger_word: str,
         print(f"❌ Failed to fetch trainer model from Replicate: {e}")
         return
 
-    temp_tar = "downloaded_weights.tar"
     # 3. Execute the Training Run (Strict Version Routing)
     try:
         training = replicate.trainings.create(
@@ -164,23 +163,108 @@ async def train_and_upload_tensor_to_r2(dataset_zip_url: str, trigger_word: str,
             shutil.rmtree(current_dir / temp_tar)
 
 
-if __name__ == "__main__":
+async def recover_completed_training_to_r2(training_id: str, model_container: str):
+    """
+    [Certain] Fetches an already-succeeded Replicate training job by ID,
+    downloads the generated weights archive, extracts the .safetensors file,
+    and uploads it to Cloudflare R2.
+    """
+    temp_tar = Path(f"recovered_{training_id}.tar")
+    extract_dir = Path("temp_lora_output")
+    print(f"🔍 Fetching completed training run: '{training_id}'...")
+
+    try:
+        training = await asyncio.to_thread(replicate.trainings.get, training_id)
+        print(f"📊 Training Status: {training.status.upper()}")
+
+        if training.status != "succeeded":
+            print(f"❌ Training is not in 'succeeded' state. Current status: {training.status}")
+            return
+
+        # Correctly resolve the output weight URL from Replicate
+        output = training.output
+        url_string = None
+
+        if isinstance(output, dict):
+            url_string = output.get("weights") or output.get("version")
+        elif isinstance(output, str):
+            url_string = output
+        elif hasattr(output, "url"):
+            url_string = output.url
+
+        if not url_string:
+            # Fallback: Query model version directly if output object structure varies
+            print("⚠️ Resolving weights via destination model version output...")
+            model_ref = f"{os.getenv('REPLICATE_USERNAME')}/{model_container}"
+            model = await asyncio.to_thread(replicate.models.get, model_ref)
+            if model.latest_version and model.latest_version.openapi_schema:
+                url_string = model.latest_version.id
+
+        print(f"📥 Resolving download stream from: {url_string}")
+
+        if extract_dir.exists():
+            shutil.rmtree(extract_dir)
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        # Download weight payload in background thread
+        def download_file(url, target_path):
+            with requests.get(url, stream=True) as r:
+                r.raise_for_status()
+                with open(target_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        f.write(chunk)
+
+        print("⬇️ Downloading weight archive...")
+        await asyncio.to_thread(download_file, str(url_string), temp_tar)
+
+        print("📦 Extracting .safetensors payload...")
+        extracted_lora_path = None
+
+        if tarfile.is_tarfile(temp_tar):
+            with tarfile.open(temp_tar) as tar:
+                tar.extractall(path=extract_dir)
+                for file in extract_dir.rglob("*.safetensors"):
+                    extracted_lora_path = file
+                    break
+
+        if extracted_lora_path and extracted_lora_path.exists():
+            print(f"☁️ Uploading {extracted_lora_path.name} to Cloudflare R2...")
+            uploader = R2Uploader()
+
+            custom_filename = f"{model_container}_v1.safetensors"
+            final_r2_path = await asyncio.to_thread(
+                uploader.upload_lora,
+                local_file_path=str(extracted_lora_path),
+                custom_name=custom_filename
+            )
+            print(f"\n🎉 RECOVERY COMPLETE!")
+            print(f"🔗 Permanent R2 Weight URL: {final_r2_path}")
+        else:
+            print("❌ Failed to locate a valid .safetensors file in the downloaded archive.")
+
+    except Exception as e:
+        print(f"❌ Recovery failed: {e}")
+    finally:
+        # Cleanup temporary disk artifacts
+        if 'temp_tar' in locals() and temp_tar.exists():
+            os.remove(temp_tar)
+        if 'extract_dir' in locals() and extract_dir.exists():
+            shutil.rmtree(extract_dir)
+
+def train(trigger_text: str):
     # Configuration
     r2_uploader = R2Uploader()
-    character_name = 'ivy'
-    trigger_text= 'chr1Vy'
     target_r2_folder = f"{character_name}-images/"  # The folder where your images and captions live
     temp_local_dir = "./temp_dataset"
     zip_name = f"{character_name}_training_data"
-
     try:
-        # Step 1: Pull everything down
+        #Step 1: Pull everything down
         r2_uploader.download_folder_from_r2(target_r2_folder, temp_local_dir)
 
-        # Step 2 & 3: Zip it up and push it to R2
+        #Step 2 & 3: Zip it up and push it to R2
         uploaded_zip_key = r2_uploader.zip_and_upload(temp_local_dir, zip_name)
 
-        # Step 4: Get the secure Replicate URL
+        #Step 4: Get the secure Replicate URL
         replicate_ready_url = r2_uploader.get_presigned_lora_url (uploaded_zip_key)
 
         print("\n🎉 DATASET READY FOR TRAINING!")
@@ -190,8 +274,8 @@ if __name__ == "__main__":
         print("-" * 50)
         print("(Note: This URL will self-destruct in 60 minutes for security.)")
 
-        # ✅ CORRECT: You must boot up the async event loop to actually run the code
-        asyncio.run(train_and_upload_tensor_to_r2(dataset_zip_url=replicate_ready_url, trigger_word=f"{trigger_text}", model_container=f"{character_name}-educational-lora"))
+        #✅ CORRECT: You must boot up the async event loop to actually run the code
+        asyncio.run(train_and_upload_tensor_to_r2(dataset_zip_url=replicate_ready_url, trigger_word=f"{trigger_text}", model_container=f"{character_name}-educational-lora-repl-v1"))
 
     finally:
         # Clean up the local hard drive so we don't waste space
@@ -199,3 +283,23 @@ if __name__ == "__main__":
             shutil.rmtree(temp_local_dir)
         if os.path.exists(f"{zip_name}.zip"):
             os.remove(f"{zip_name}.zip")
+
+def recover_safetensor(training_id,model_container_name):
+
+    asyncio.run(recover_completed_training_to_r2(training_id, model_container_name))
+
+if __name__ == "__main__":
+    character_name = 'milo'
+
+    #### TRAINING ####
+    # trigger_text = 'chrm1L0'
+    # train()
+
+    #### RECOVER ####
+    # WHEN ::: IF TRAINING EXECUTION Method fails but the lora training in replicate shows "processing" ...
+    # Insert your succeeded Replicate training ID from your console logs (e.g., "p1234abc5678")
+    replicate_training_id = "yphg19m04nrmw0czzdt8kmb57g"
+    replicate_model_container_name = f"{character_name}-educ-flux-lora-replicate"
+
+    recover_safetensor(replicate_training_id,replicate_model_container_name)
+

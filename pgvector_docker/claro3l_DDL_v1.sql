@@ -203,16 +203,45 @@ CREATE TABLE IF NOT EXISTS claro3l.character_wardrobes (
 -- 2. Seed the 'sleepwear' context using dynamic ID resolution
 -- This safely skips characters that don't exist in the config table yet instead of crashing
 INSERT INTO claro3l.character_wardrobes (character_id, wardrobe_context, outfit_prompt)
-SELECT id, 'sleepwear', 'wearing blue plaid pajamas without shoes or socks'
+
+-- =========================================================================
+-- MILO: REFINED DETERMINISTIC WARDROBE
+-- =========================================================================
+-- Milo Sleepwear (Replaced ambiguous 'plaid' with solid two-tone blocking)
+SELECT id, 'sleepwear', 'wearing a solid light-blue long-sleeve crewneck pajama shirt with dark-blue collar trim, matching solid light-blue pajama pants with dark-blue cuffed ankles, and bare feet'
 FROM claro3l.character_config WHERE character_name = 'Milo'
+
 UNION ALL
-SELECT id, 'sportswear', 'wearing a neon green sports t-shirt and black athletic shorts'
+
+-- Milo Sportswear (Explicit sleeve, hem lengths, and shoe accents)
+SELECT id, 'sportswear', 'wearing a solid neon-green short-sleeve athletic t-shirt, solid charcoal-black athletic shorts with a single white side stripe, white ankle socks, and black running sneakers with white soles'
 FROM claro3l.character_config WHERE character_name = 'Milo'
+
 UNION ALL
-SELECT id, 'sleepwear', 'wearing a soft pink nightgown with ruffled sleeves and bare feet'
+
+-- Milo Casual (Default everyday look: High-contrast primary color blocks)
+SELECT id, 'casual', 'wearing a solid navy-blue short-sleeve crewneck t-shirt, solid khaki-tan cargo shorts, white crew socks, and bright red canvas sneakers with white rubber toe caps'
+FROM claro3l.character_config WHERE character_name = 'Milo'
+
+UNION ALL
+
+-- =========================================================================
+-- IVY: REFINED DETERMINISTIC WARDROBE
+-- =========================================================================
+-- Ivy Sleepwear (Replaced vague 'ruffled sleeves' with clean line-art seams)
+SELECT id, 'sleepwear', 'wearing a solid pastel-pink short-sleeve nightgown with a clean round neckline, falling straight to the knees with a clean flat hem, and bare feet'
 FROM claro3l.character_config WHERE character_name = 'Ivy'
+
 UNION ALL
-SELECT id, 'sportswear', 'wearing a bright purple athletic tank top, black yoga pants, and pink running shoes'
+
+-- Ivy Sportswear (Locked collar cut, pant length, and shoe color palette)
+SELECT id, 'sportswear', 'wearing a solid bright-purple sleeveless athletic tank top with a scoop neck, solid matte-black full-length leggings, and bright-magenta running sneakers with white laces'
+FROM claro3l.character_config WHERE character_name = 'Ivy'
+
+UNION ALL
+
+-- Ivy Casual (Everyday look: Solid secondary colors with distinct shoe accents)
+SELECT id, 'casual', 'wearing a solid sunflower-yellow short-sleeve crewneck t-shirt, a solid denim-blue cotton knee-length skirt with a flat waistband, white ankle socks, and pastel-teal slip-on sneakers'
 FROM claro3l.character_config WHERE character_name = 'Ivy';
 /*UNION ALL
 SELECT id, 'sleepwear', 'wearing incredibly soft loose-fitting green cotton pajamas without tags or seams'
