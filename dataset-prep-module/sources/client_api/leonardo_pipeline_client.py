@@ -20,8 +20,10 @@ class LeonardoDualGuidanceClient:
     LEONARDO_BASE_URL = os.getenv("LEONARDO_BASE_API_URL")
     BASE_URL_V1 = f"{LEONARDO_BASE_URL}/v1"
     BASE_URL_V2 = f"{LEONARDO_BASE_URL}/v2"
-    DEFAULT_SDXL_MODEL_ID = "e71a1c2f-4f80-4800-934f-2c6ec41c9ee1"  # Leonardo Anime XL / SDXL Base
-    GEMINI_MODEL_ID = "gemini-2.5-flash-image"
+
+    # ✅ USE: Leonardo Diffusion XL (Fully ControlNet & Character Reference compatible)
+    DEFAULT_SDXL_MODEL_ID = "1e60896f-3c26-4296-8ecc-53e2afecc132"
+
     def __init__(
             self,
             api_key: Optional[str] = None,
@@ -42,6 +44,42 @@ class LeonardoDualGuidanceClient:
             "content-type": "application/json",
             "authorization": f"Bearer {self.api_key}"
         })
+        self.DEFAULT_SDXL_MODEL_ID = self.get_verified_sdxl_model_id()
+
+    def get_verified_sdxl_model_id(self) -> str:
+        """
+        Fetches the first active SDXL model ID dynamically from Leonardo API.
+        Case-insensitive, resilient SDXL model resolver.
+        """
+        try:
+            res = self._get("/platformModels")
+            models = res.get("custom_models", [])
+            print(f"\n--- TOTAL MODELS FOUND: {len(models)} ---")
+            #for m in models:
+                # print(f"Name: {m.get('name')!r:<35} | sdVersion: {m.get('sdVersion')!r:<12} | ID: {m.get('id')}")
+                #print(m)
+            print(f"\n-----------------------------------------\n")
+            # Priority 1: Match Leonardo Diffusion XL / SDXL
+            for m in models:
+                name = str(m.get("name", "")).strip().lower()
+                if "leonardo diffusion xl" == name:
+                    model_id = str(m.get("id"))
+                    print(f"✅ FOUND MATCH: Name: {m.get('name')} | ID: {model_id}")
+                    return model_id
+
+            # Priority 2: Any active SDXL model
+            for m in models:
+                name = str(m.get("name", "")).strip().lower()
+                if "sdxl" in name:
+                    model_id = str(m.get("id"))
+                    print(f"✅ FALLBACK TO FIRST SDXL: Name: {m.get('name')} | ID: {model_id}")
+                    return model_id
+        except (requests.RequestException, KeyError, ValueError) as err:
+            print(f"❌ Failed to resolve dynamic platform models: {err}")
+
+        # Priority 3: Hardcoded fallback if API returns no matches
+        print("⚠️ No SDXL models matched dynamically. Falling back to default Base SDXL ID.")
+        return self.DEFAULT_SDXL_MODEL_ID
 
     def _post(self, endpoint: str, payload: Dict[str, Any], version: str = 'v1') -> Dict[str, Any]:
         """Centralized HTTP dispatcher with status check and error tracing."""
@@ -169,14 +207,15 @@ class LeonardoDualGuidanceClient:
         return image_id
 
     def generate_image_a(
-            self,
-            audited_prompt_a: str,
-            character_name: str = "milo",
-            model_id: Optional[str] = None
+        self,
+        audited_prompt_a: str,
+        character_name: str = "milo",
+        model_id: Optional[str] = None
     ) -> str:
         """
-        [Certain] Generates Keyframe Image A locked to character features
-        via Leonardo Character Guidance mapped from R2's {character}_base.png.
+        [Certain] Generates Image A:
+        1. Character Reference from {character_name}_base.png (w=0.68)
+        2. Allows prompt to override the character's active outfit cleanly.
         """
         r2_base_url = self.build_r2_base_image_url(character_name)
         print(f"☁️ Staging Base Reference for '{character_name}' from R2: {r2_base_url}")
@@ -190,38 +229,39 @@ class LeonardoDualGuidanceClient:
             "num_images": 1,
             "controlnets": [
                 {
+                    # Character Identity from Base Asset (Weight lowered to allow outfit override)
                     "initImageId": transient_base_id,
-                    "controlnetType": "CHARACTER",
-                    "weight": 0.80,
-                    "strengthType": "High"
+                    "initImageType": "UPLOADED",
+                    "preprocessorId": 133,  # Character Reference Preprocessor
+                    "weight": 0.68,
+                    #"strengthType": "Mid"
                 }
             ]
         }
+        if not model_id:
+            print(f"🚀 Dispatching Generation Image A on SDXL... {self.DEFAULT_SDXL_MODEL_ID}")
+        else:
+            print(f"🚀 Dispatching Generation Image A on SDXL... {model_id}")
 
-        print(f"🚀 Dispatching Generation Image A on SDXL ({payload['modelId']})...")
-        res = self._post("/generations", payload,"v2")
+        res = self._post("/generations", payload)
         generation_id = res["sdGenerationJob"]["generationId"]
         print(f"🎉 Image A queued successfully. ID: {generation_id}")
         return generation_id
 
-    def generate_image_b_dual_guidance(
-            self,
-            r2_image_a_url: str,
-            audited_prompt_b: str,
-            character_name: str = "milo",
-            model_id: Optional[str] = None
+    def generate_image_b_from_image_a(
+        self,
+        r2_image_a_url: str,
+        audited_prompt_b: str,
+        model_id: Optional[str] = None
     ) -> str:
         """
-        [Certain] Generates Keyframe Image B using SDXL Dual Guidance:
-        1. DEPTH ControlNet (Weight: 0.65) from Image A -> Locks Room Layout/Sink/Mirror.
-        2. CHARACTER ControlNet (Weight: 0.80) from Base PNG -> Locks Milo Identity & Costume.
+        [Certain] Generates Image B:
+        1. DEPTH (preprocessorId: 67, w=0.65) from Image A -> Locks background/room geometry.
+        2. CHARACTER (preprocessorId: 133, w=0.85) from Image A -> Locks new outfit & face directly from Image A.
+        Base image is bypassed completely.
         """
-        print(f"☁️ Staging Image A from R2 for Spatial Layout: {r2_image_a_url}")
+        print(f"☁️ Staging Image A from R2 for Dual Guidance (Depth + Outfit Lock): {r2_image_a_url}")
         transient_image_a_id = self.stage_r2_image_to_leonardo(r2_image_a_url)
-
-        r2_base_url = self.build_r2_base_image_url(character_name)
-        print(f"☁️ Staging '{character_name}' Base Reference for Identity: {r2_base_url}")
-        transient_base_id = self.stage_r2_image_to_leonardo(r2_base_url)
 
         payload = {
             "modelId": model_id or self.DEFAULT_SDXL_MODEL_ID,
@@ -231,22 +271,25 @@ class LeonardoDualGuidanceClient:
             "num_images": 1,
             "controlnets": [
                 {
+                    # 1. DEPTH LOCK: Preserves camera angle, furniture, and room layout from Image A
                     "initImageId": transient_image_a_id,
-                    "controlnetType": "DEPTH",
+                    "initImageType": "UPLOADED",
+                    "preprocessorId": 67,  # Depth Map Preprocessor
                     "weight": 0.65,
-                    "strengthType": "Medium"
+                    #"strengthType": "Mid"
                 },
                 {
-                    "initImageId": transient_base_id,
-                    "controlnetType": "CHARACTER",
-                    "weight": 0.80,
-                    "strengthType": "High"
+                    # 2. CHARACTER & OUTFIT LOCK: Inherits the exact new costume & face painted in Image A
+                    "initImageId": transient_image_a_id,
+                    "initImageType": "UPLOADED",
+                    "preprocessorId": 133,  # Character Reference Preprocessor
+                    "weight": 0.85,
+                    #"strengthType": "High"
                 }
             ]
         }
-
-        print(f"🚀 Dispatching Dual-Guidance Generation Image B on SDXL ({payload['modelId']})...")
-        res = self._post("/generations", payload,"v1")
+        print(f"🚀 Dispatching Dual-Guidance Generation Image B (Direct Image A Conditioning)...")
+        res = self._post("/generations", payload, "v1")
         generation_id = res["sdGenerationJob"]["generationId"]
         print(f"🎉 Image B queued successfully. ID: {generation_id}")
         return generation_id

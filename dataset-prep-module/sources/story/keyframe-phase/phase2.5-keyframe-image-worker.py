@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-from typing import cast, Dict, LiteralString, Any
+from typing import LiteralString, Any
 
 import psycopg
 import requests
@@ -41,9 +41,9 @@ async def generate_and_upload_leonardo_keyframes(job_id: int,
         # 1. Generate Image on Leonardo for A/B keyframe for the story based on the prompt stage
         with LeonardoDualGuidanceClient() as leonardo_client:
             if prompt_stage == "start":
-                generated_id = leonardo_client.generate_image_a(prompt, character_name, filename)
+                generated_id = leonardo_client.generate_image_a(prompt, character_name)
             elif prompt_stage == "end":
-                generated_id = leonardo_client.generate_image_b_dual_guidance(prompt, character_name, filename)
+                generated_id = leonardo_client.generate_image_b_from_image_a(prompt, character_name, filename)
             else:
                 print(f"   ❌ Incorrect prompt stage!")
 
@@ -95,7 +95,7 @@ async def generate_and_upload_leonardo_keyframes(job_id: int,
         async with conn.cursor() as cursor:
             await cursor.execute("""
                 UPDATE claro3l.keyframes 
-                SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'failed') 
+                SET status_id = (SELECT id FROM claro3l.job_statuses WHERE status_name = 'pending') 
                 WHERE id = %s
             """, (job_id,))
             await conn.commit()
@@ -175,8 +175,8 @@ async def process_pending_image_queue(
                 WHERE s.style_name = 'Educational Vector FLUX'
             """)
 
-            result = await cursor.fetchone()
-            app_style_info = cast(Dict[str, str], result)
+            app_style_info = await cursor.fetchone()
+            #app_style_info = cast(Dict[str, str], result)
 
             if not app_style_info:
                 print("⚠️ Failed to load style Halting.")
@@ -193,7 +193,7 @@ async def process_pending_image_queue(
                     character_info = job_in_hand['character_info']
 
                     if api_source == "leonardo.ai":
-                        if prompt_stage.__contains__("start"):
+                        if prompt_stage.__contains__("start") or prompt_stage.__eq__("both"):
                             filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}_start"
                             final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("leonardo.ai",
                                                                                             job_in_hand['keyframe_info'],
@@ -208,11 +208,11 @@ async def process_pending_image_queue(
                                 character_name=character_info['character_name'],
                                 filename=filename,
                                 r2_folder=r2_folder,
-                                prompt_stage=prompt_stage,
+                                prompt_stage="start",
                                 conn=conn
                             )
 
-                        if prompt_stage.__contains__("end"):
+                        if prompt_stage.__contains__("end") or prompt_stage.__eq__("both"):
                             filename = f"{keyframe_info['story_name'].lower().replace(" ", "_")}-{character_info['character_name'].lower()}_{keyframe_info['filename_slug']}_end"
                             final_keyframe_prompt = PromptAssembler.compile_keyframe_prompt("leonardo.ai",
                                                                                             job_in_hand['keyframe_info'],
@@ -227,7 +227,7 @@ async def process_pending_image_queue(
                                 character_name=character_info['character_name'],
                                 filename=filename,
                                 r2_folder=r2_folder,
-                                prompt_stage=prompt_stage,
+                                prompt_stage="end",
                                 conn=conn
                             )
                     else:
@@ -310,5 +310,5 @@ if __name__ == "__main__":
     target_character: str = "Milo"
     #r2_lora_file_path = f"models/loras/{target_character.lower()}-edu-flux-fal-lora-v1.safetensors"
 
-    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai", "start"))
+    asyncio.run(process_pending_image_queue(target_character,target_routine, DB_URI,"",False, "leonardo.ai", "both"))
     #asyncio.run(process_pending_image_queue(target_character, target_routine, DB_URI, r2_lora_file_path, True, "fal.ai"))
